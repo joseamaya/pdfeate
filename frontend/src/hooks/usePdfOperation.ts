@@ -17,12 +17,15 @@ export function usePdfOperation() {
   });
 
   const lastFn = useRef<(() => Promise<unknown>) | null>(null);
+  const lastOnSuccess = useRef<((data: unknown) => void) | null>(null);
   const lastErrorMsg = useRef("");
 
-  const execute = useCallback(
-    async <T>(fn: () => Promise<T>, onSuccess: (data: T) => void, errorMsg: string) => {
-      lastFn.current = fn;
-      lastErrorMsg.current = errorMsg;
+  const run = useCallback(
+    async <T,>(
+      fn: () => Promise<T>,
+      onSuccess: (data: T) => void,
+      errorMsg: string,
+    ) => {
       setState({ loading: true, error: null, result: null, progress: 0 });
       try {
         const data = await fn();
@@ -40,11 +43,22 @@ export function usePdfOperation() {
     [],
   );
 
+  const execute = useCallback(
+    <T,>(fn: () => Promise<T>, onSuccess: (data: T) => void, errorMsg: string) => {
+      lastFn.current = fn;
+      lastOnSuccess.current = onSuccess as (data: unknown) => void;
+      lastErrorMsg.current = errorMsg;
+      return run(fn, onSuccess, errorMsg);
+    },
+    [run],
+  );
+
   const retry = useCallback(() => {
-    if (lastFn.current) {
-      execute(lastFn.current, () => {}, lastErrorMsg.current);
-    }
-  }, [execute]);
+    const fn = lastFn.current;
+    if (!fn) return;
+    const onSuccess = lastOnSuccess.current;
+    return run(fn, (data) => onSuccess?.(data), lastErrorMsg.current);
+  }, [run]);
 
   const reset = useCallback(() => {
     setState({ loading: false, error: null, result: null, progress: 0 });

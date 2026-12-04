@@ -6,15 +6,13 @@ import Skeleton from "../components/Skeleton";
 import ProgressBar from "../components/ProgressBar";
 import EmptyState from "../components/EmptyState";
 import ErrorState from "../components/ErrorState";
+import Dropzone from "../components/Dropzone";
 import { useToast } from "../components/Toast";
 
 export default function SplitSection() {
   const { loading, error, result, progress, execute, reset, setResult, setProgress } = usePdfOperation();
   const {
     selectedFiles,
-    dragOver,
-    inputRef,
-    setDragOver,
     handleFiles,
     removeFile,
     clearFiles,
@@ -68,34 +66,23 @@ export default function SplitSection() {
         />
       )}
 
-      <div
-        className={`border-2 border-dashed rounded-xl p-12 text-center cursor-pointer bg-card transition-all hover:border-primary hover:bg-primary-light ${
-          dragOver ? "border-primary bg-primary-light scale-[1.01]" : "border-border"
-        }`}
-        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={(e) => { e.preventDefault(); setDragOver(false); handleFiles(e.dataTransfer.files); }}
-        onClick={() => !file && inputRef.current?.click()}
-      >
-        <input
-          type="file"
-          accept=".pdf"
-          ref={inputRef}
-          style={{ display: "none" }}
-          onChange={(e) => handleFiles(e.target.files)}
-        />
-        <p className="text-text-secondary">
-          Arrastra un PDF aquí o haz clic para seleccionarlo
-        </p>
-      </div>
+      <Dropzone
+        onFiles={(files) => {
+          reset();
+          handleFiles(files);
+        }}
+        accept=".pdf"
+        disabled={loading}
+        hint="Arrastra un PDF aquí o haz clic para seleccionarlo"
+      />
 
       {file && !result && (
         <div className="mt-4 bg-card border border-border rounded-xl p-4 animate-fade-in">
           <div className="flex justify-between items-center group">
             <span className="text-sm text-text truncate">{file.name}</span>
-            <button
+            <button aria-label="Quitar archivo"
               type="button"
-              className="text-error bg-transparent border-none cursor-pointer text-lg p-0 opacity-0 group-hover:opacity-100 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed"
+              className="text-error bg-transparent border-none cursor-pointer text-lg p-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed"
               onClick={() => removeFile(0)}
               disabled={loading}
             >

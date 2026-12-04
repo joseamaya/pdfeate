@@ -50,10 +50,11 @@ function createXhrMock() {
     ontimeout: (() => void) | null = null;
   }
 
-  function resolve(body: string, s = 200) {
+  function resolve(body: string, s = 200, contentType?: string) {
     status = s;
     responseText = body;
-    getResponseHeaderVal = s === 200 ? "application/json" : "text/plain";
+    getResponseHeaderVal =
+      contentType ?? (s === 200 ? "application/json" : "text/plain");
     if (instance.onload) instance.onload();
   }
 
@@ -81,14 +82,98 @@ describe("uploadPdfs", () => {
     expect(result[0].filename).toBe("test.pdf");
   });
 
-  it("throws on non-ok response", async () => {
+  it("uses a readable fallback for 5xx instead of internal text", async () => {
     const { resolve } = createXhrMock();
 
     const file = new File(["dummy"], "test.pdf", { type: "application/pdf" });
     const promise = uploadPdfs([file]);
 
-    resolve("Upload failed", 500);
+    resolve("Internal Server Error", 500);
 
-    await expect(promise).rejects.toThrow("Upload failed");
+    await expect(promise).rejects.toThrow("No se pudo convertir el PDF.");
+  });
+
+  it("ignores HTML error pages and uses the status message", async () => {
+    const { resolve } = createXhrMock();
+
+    const file = new File(["dummy"], "test.pdf", { type: "application/pdf" });
+    const promise = uploadPdfs([file]);
+
+    resolve("<html><body>413 Request Entity Too Large</body></html>", 413, "text/html");
+
+    await expect(promise).rejects.toThrow(/demasiado grande/);
+  });
+
+  it("falls back when the JSON body has no detail", async () => {
+    const { resolve } = createXhrMock();
+
+    const file = new File(["dummy"], "test.pdf", { type: "application/pdf" });
+    const promise = uploadPdfs([file]);
+
+    resolve(JSON.stringify({ message: "nope" }), 400);
+
+    await expect(promise).rejects.toThrow("No se pudo convertir el PDF.");
+  });
+
+  it("extracts the detail message from a JSON error body", async () => {
+    const { resolve } = createXhrMock();
+
+    const file = new File(["dummy"], "test.pdf", { type: "application/pdf" });
+    const promise = uploadPdfs([file]);
+
+    resolve(
+      JSON.stringify({
+        detail: "test.pdf tiene 300 páginas. El máximo para esta operación es 100.",
+      }),
+      400,
+    );
+
+    await expect(promise).rejects.toThrow(
+      "test.pdf tiene 300 páginas. El máximo para esta operación es 100.",
+    );
+  });
+
+  it("maps 413 to a readable message when the body is empty", async () => {
+    const { resolve } = createXhrMock();
+
+    const file = new File(["dummy"], "test.pdf", { type: "application/pdf" });
+    const promise = uploadPdfs([file]);
+
+    resolve("", 413);
+
+    await expect(promise).rejects.toThrow(/demasiado grande/);
+  });
+
+  it("maps 503 to a retryable message", async () => {
+    const { resolve } = createXhrMock();
+
+    const file = new File(["dummy"], "test.pdf", { type: "application/pdf" });
+    const promise = uploadPdfs([file]);
+
+    resolve("", 503);
+
+    await expect(promise).rejects.toThrow(/servidor está ocupado/i);
+  });
+
+  it("maps 429 to a throttle message", async () => {
+    const { resolve } = createXhrMock();
+
+    const file = new File(["dummy"], "test.pdf", { type: "application/pdf" });
+    const promise = uploadPdfs([file]);
+
+    resolve("", 429);
+
+    await expect(promise).rejects.toThrow(/Demasiadas solicitudes/);
+  });
+
+  it("formats FastAPI validation error arrays", async () => {
+    const { resolve } = createXhrMock();
+
+    const file = new File(["dummy"], "test.pdf", { type: "application/pdf" });
+    const promise = uploadPdfs([file]);
+
+    resolve(JSON.stringify({ detail: [{ msg: "Field required" }] }), 422);
+
+    await expect(promise).rejects.toThrow("Field required");
   });
 });

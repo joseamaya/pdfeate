@@ -100,4 +100,30 @@ describe("usePdfOperation", () => {
 
     expect(result.current.result).toEqual(r);
   });
+
+  it("retry re-runs the operation and delivers the result", async () => {
+    const { result } = renderHook(() => usePdfOperation());
+    const onSuccess = vi.fn();
+    let attempt = 0;
+    const fn = vi.fn(() => {
+      attempt += 1;
+      return attempt === 1
+        ? Promise.reject(new Error("boom"))
+        : Promise.resolve("data");
+    });
+
+    await act(async () => {
+      await result.current.execute(fn, onSuccess, "err");
+    });
+    expect(result.current.error).toBe("boom");
+    expect(onSuccess).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.retry();
+    });
+
+    expect(fn).toHaveBeenCalledTimes(2);
+    expect(onSuccess).toHaveBeenCalledWith("data");
+    expect(result.current.error).toBeNull();
+  });
 });
