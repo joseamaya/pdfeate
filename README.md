@@ -60,6 +60,27 @@ make frontend   # Frontend only (port 5173)
 make clean      # Kill servers and remove temporary files
 ```
 
+## Deploy on Render
+
+The repo ships a `Dockerfile` (frontend build + FastAPI + `poppler-utils` + `ghostscript`) and a `render.yaml` blueprint. FastAPI serves the built SPA, so the frontend and the API share a single origin.
+
+1. Push the repo to GitHub.
+2. In Render, choose **New → Blueprint**, connect this repo, and apply `render.yaml`.
+3. Render builds the image and serves it at `https://<service>.onrender.com`.
+
+Local Docker check:
+
+```bash
+docker build -t pdfeate .
+docker run -p 8000:8000 pdfeate
+```
+
+Free plan caveats:
+
+- The service spins down after 15 minutes of inactivity; the first request can take 30–60 s.
+- 512 MB RAM. Very large PDFs at 200 DPI may exceed memory.
+- `backend/uploads/` lives on the ephemeral container disk, so generated files are lost on redeploy or restart.
+
 ## API
 
 All routes are under `/api`.
@@ -110,4 +131,4 @@ pdfeate/
 
 - The backend must run from the `backend/` directory (handled by the Makefile).
 - Generated ZIP and PDF files persist in `backend/uploads/` until `make clean`.
-- No authentication, no database, no tests.
+- No authentication and no database.
