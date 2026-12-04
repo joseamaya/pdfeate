@@ -7,11 +7,14 @@ from pathlib import Path
 
 import pytest
 from httpx import AsyncClient
-from pypdf import PdfReader
+from PIL import Image
+from pypdf import PdfReader, PdfWriter
 
 from app.config import UPLOAD_DIR
 from app.routers import pdf_router
 from app.services.cleanup import sweep_uploads
+from app.services.pdf_service import _page_sort_key
+from app.services.pdf_validation import safe_stem
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample.pdf"
 PAGE_COUNT = 3
@@ -212,6 +215,15 @@ async def test_total_upload_budget_is_enforced(client: AsyncClient, monkeypatch)
     assert response.status_code == 413
 
 
+@pytest.mark.asyncio
+async def test_oversized_file_is_rejected_before_read(client: AsyncClient, monkeypatch):
+    monkeypatch.setattr(pdf_router, "MAX_FILE_SIZE", 10)
+    response = await client.post(
+        "/api/upload", files=[("files", ("big.pdf", _pdf(), "application/pdf"))]
+    )
+    assert response.status_code == 413
+
+
 def test_sweep_uploads_removes_old_files(tmp_path: Path):
     now = time.time()
     old = tmp_path / "old.zip"
@@ -226,3 +238,84 @@ def test_sweep_uploads_removes_old_files(tmp_path: Path):
     assert removed == 1
     assert not old.exists()
     assert fresh.exists()
+
+
+def test_page_sort_key_orders_pages_numerically():
+    paths = ["x-1.jpg", "x-10.jpg", "x-2.jpg", "x-11.jpg"]
+    assert sorted(paths, key=_page_sort_key) == ["x-1.jpg", "x-2.jpg", "x-10.jpg", "x-11.jpg"]
+
+
+def test_safe_stem_strips_path_traversal():
+    assert safe_stem("../../evil name.pdf") == "evil name"
+    assert safe_stem("..\\..\\evil.pdf") == "evil"
+    assert safe_stem("") == "documento"
+
+
+@pytest.mark.asyncio
+async def test_merge_accepts_images(client: AsyncClient):
+    buf = io.BytesIO()
+    Image.new("RGB", (600, 400), (200, 30, 30)).save(buf, format="PNG")
+    image_bytes = buf.getvalue()
+
+    response = await client.post(
+        "/api/merge",
+        files=[
+            ("files", ("a.pdf", _pdf(), "application/pdf")),
+            ("files", ("photo.png", image_bytes, "image/png")),
+        ],
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "completed"
+    assert result["page_count"] == PAGE_COUNT + 1
+
+    download = await client.get(f"/api/download-pdf/{result['id']}")
+    assert len(PdfReader(io.BytesIO(download.content)).pages) == PAGE_COUNT + 1
+
+
+@pytest.mark.asyncio
+async def test_owner_password_only_pdf_is_accepted(client: AsyncClient):
+    writer = PdfWriter()
+    for _ in range(2):
+        writer.add_blank_page(width=595, height=842)
+    writer.encrypt(user_password="", owner_password="owner-secret")
+    buf = io.BytesIO()
+    writer.write(buf)
+
+    response = await client.post(
+        "/api/upload",
+        files=[("files", ("owner.pdf", buf.getvalue(), "application/pdf"))],
+    )
+    assert response.status_code == 200
+    result = response.json()[0]
+    assert result["status"] == "completed"
+    assert result["page_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_organize_apply_rejects_path_traversal_id(client: AsyncClient):
+    response = await client.post(
+        "/api/organize/apply",
+        json={
+            "file_id": "../tests/fixtures/sample",
+            "pages": [{"page": 1, "rotate": 0}],
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "error"
+    assert "Identificador" in response.json()["error_detail"]
+
+
+@pytest.mark.asyncio
+async def test_run_heavy_releases_permit_on_error():
+    before = pdf_router._job_semaphore._value
+
+    def boom():
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        await pdf_router._run_heavy(boom)
+
+    assert pdf_router._job_semaphore._value == before
+    assert await pdf_router._run_heavy(lambda: 42) == 42
+

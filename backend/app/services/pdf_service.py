@@ -17,6 +17,7 @@ from app.config import (
     SPLIT_MAX_PAGES,
     COMPRESS_QUALITY,
     COMPRESS_DPI,
+    MAX_IMAGE_PIXELS,
     THUMBNAIL_SIZE,
     THUMBNAIL_QUALITY,
     ORGANIZE_MAX_PAGES,
@@ -25,6 +26,12 @@ from app.services.pdf_validation import safe_stem
 
 A4_WIDTH_IN = 8.27
 A4_HEIGHT_IN = 11.69
+
+_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _is_valid_id(file_id: str) -> bool:
+    return bool(_ID_RE.fullmatch(file_id or ""))
 
 
 def _page_sort_key(path: str) -> int:
@@ -78,7 +85,7 @@ class PdfService:
                 raise ValueError("El PDF no contiene páginas.")
             paths.sort(key=_page_sort_key)
 
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
                 for i, path in enumerate(paths, start=1):
                     zf.write(path, arcname=f"{base_name}_page_{i}.jpg")
 
@@ -86,6 +93,8 @@ class PdfService:
 
     def merge_files(self, file_list: list[tuple[bytes, str]]) -> tuple[str, int]:
         writer = PdfWriter()
+        # pypdf keeps indirect references into the source readers, so they must
+        # stay alive until writer.write() below.
         readers = []
         total = 0
 
@@ -95,7 +104,13 @@ class PdfService:
                 if suffix == ".pdf":
                     reader = PdfReader(io.BytesIO(file_bytes))
                     if reader.is_encrypted:
-                        raise ValueError(f"{filename} está protegido con contraseña.")
+                        try:
+                            if not reader.decrypt(""):
+                                raise ValueError(f"{filename} está protegido con contraseña.")
+                        except ValueError:
+                            raise
+                        except Exception:
+                            raise ValueError(f"{filename} está protegido con contraseña.")
                     readers.append(reader)
                     for page in reader.pages:
                         writer.add_page(page)
@@ -104,6 +119,8 @@ class PdfService:
 
                 img = Image.open(io.BytesIO(file_bytes))
                 try:
+                    if img.width * img.height > MAX_IMAGE_PIXELS:
+                        raise ValueError(f"{filename} tiene una resolución demasiado alta.")
                     canvas = _a4_canvas(img.convert("RGB"))
                     page_path = Path(tmp) / f"image_{idx}.pdf"
                     canvas.save(page_path, format="PDF", quality=JPG_QUALITY)
@@ -263,10 +280,6 @@ class PdfService:
             return len(paths)
 
     def organize_upload(self, file_bytes: bytes, filename: str) -> tuple[str, int]:
-        file_id = uuid.uuid4().hex
-        pdf_path = UPLOAD_DIR / f"{file_id}.pdf"
-        pdf_path.write_bytes(file_bytes)
-
         reader = PdfReader(io.BytesIO(file_bytes))
         total_pages = len(reader.pages)
         if total_pages == 0:
@@ -276,6 +289,10 @@ class PdfService:
                 f"El PDF tiene {total_pages} páginas. "
                 f"El límite máximo es {ORGANIZE_MAX_PAGES}."
             )
+
+        file_id = uuid.uuid4().hex
+        pdf_path = UPLOAD_DIR / f"{file_id}.pdf"
+        pdf_path.write_bytes(file_bytes)
 
         with tempfile.TemporaryDirectory() as tmp:
             paths = convert_from_bytes(
@@ -304,6 +321,8 @@ class PdfService:
 
     @staticmethod
     def get_thumbnail_path(file_id: str, page: int) -> Path:
+        if not _is_valid_id(file_id) or page < 1:
+            raise FileNotFoundError(f"PDF {file_id} not found")
         thumb_path = UPLOAD_DIR / f"{file_id}_thumb_{page}.jpg"
         if not thumb_path.exists():
             pdf_path = UPLOAD_DIR / f"{file_id}.pdf"
@@ -319,6 +338,8 @@ class PdfService:
         return thumb_path
 
     def apply_organization(self, file_id: str, page_ops: list[dict]) -> tuple[str, int]:
+        if not _is_valid_id(file_id):
+            raise ValueError("Identificador no válido.")
         pdf_path = UPLOAD_DIR / f"{file_id}.pdf"
         if not pdf_path.exists():
             raise FileNotFoundError(f"PDF {file_id} no encontrado")
@@ -344,6 +365,8 @@ class PdfService:
 
     @staticmethod
     def cleanup_organize(file_id: str) -> None:
+        if not _is_valid_id(file_id):
+            return
         pdf_path = UPLOAD_DIR / f"{file_id}.pdf"
         if pdf_path.exists():
             pdf_path.unlink()
@@ -511,8 +534,12 @@ class PdfService:
 
     @staticmethod
     def get_zip_path(zip_id: str) -> Path:
+        if not _is_valid_id(zip_id):
+            raise FileNotFoundError("ZIP not found")
         return UPLOAD_DIR / f"{zip_id}.zip"
 
     @staticmethod
     def get_pdf_path(file_id: str) -> Path:
+        if not _is_valid_id(file_id):
+            raise FileNotFoundError("PDF not found")
         return UPLOAD_DIR / f"{file_id}.pdf"

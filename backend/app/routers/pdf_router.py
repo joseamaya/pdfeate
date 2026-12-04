@@ -11,6 +11,7 @@ from app.config import (
     ALLOWED_MERGE_EXTENSIONS,
     IMAGE_EXTENSIONS,
     MAX_FILE_SIZE,
+    MAX_FILES_PER_REQUEST,
     MAX_JOB_CONCURRENCY,
     MAX_PAGES,
     MAX_TOTAL_UPLOAD,
@@ -63,25 +64,52 @@ def _error_message(exc: Exception, filename: str) -> str:
 
 async def _run_heavy(fn, *args):
     """Run a CPU-bound operation with backpressure instead of unlimited threads."""
-    wait = asyncio.create_task(_job_semaphore.acquire())
-    done, _ = await asyncio.wait({wait}, timeout=5)
-    if not done:
-        wait.cancel()
-        try:
-            await wait
-        except asyncio.CancelledError:
-            pass
-        else:
-            # Acquired exactly at the deadline: give the permit back.
+    acquired = False
+    try:
+        async with asyncio.timeout(5):
+            await _job_semaphore.acquire()
+            acquired = True
+    except TimeoutError:
+        if acquired:
             _job_semaphore.release()
         raise HTTPException(
             status_code=503,
             detail="El servidor está ocupado. Inténtalo de nuevo en unos segundos.",
         )
+    except BaseException:
+        # Client disconnect or task cancellation: never strand a permit.
+        if acquired:
+            _job_semaphore.release()
+        raise
     try:
         return await asyncio.to_thread(fn, *args)
     finally:
         _job_semaphore.release()
+
+
+async def _read_upload_bytes(
+    file: UploadFile, filename: str, budget: "_UploadBudget"
+) -> bytes:
+    limit_mb = MAX_FILE_SIZE // (1024 * 1024)
+    declared = file.size
+    if declared is not None:
+        if declared > MAX_FILE_SIZE:
+            raise HTTPException(
+                status_code=413,
+                detail=f"{filename} supera el máximo de {limit_mb} MB.",
+            )
+        budget.add(declared)
+
+    contents = await file.read()
+
+    if declared is None:
+        if len(contents) > MAX_FILE_SIZE:
+            raise HTTPException(
+                status_code=413,
+                detail=f"{filename} supera el máximo de {limit_mb} MB.",
+            )
+        budget.add(len(contents))
+    return contents
 
 
 async def _read_file(
@@ -100,14 +128,7 @@ async def _read_file(
             detail=f"Tipo de archivo no permitido: {suffix or 'sin extensión'}.",
         )
 
-    contents = await file.read()
-    if len(contents) > MAX_FILE_SIZE:
-        limit_mb = MAX_FILE_SIZE // (1024 * 1024)
-        raise HTTPException(
-            status_code=413,
-            detail=f"{filename} supera el máximo de {limit_mb} MB.",
-        )
-    budget.add(len(contents))
+    contents = await _read_upload_bytes(file, filename, budget)
 
     if not looks_like_pdf(contents):
         raise HTTPException(
@@ -116,7 +137,9 @@ async def _read_file(
         )
 
     try:
-        pages = count_pdf_pages(contents, allow_encrypted=allow_encrypted)
+        pages = await asyncio.to_thread(
+            count_pdf_pages, contents, allow_encrypted=allow_encrypted
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -137,14 +160,7 @@ async def _read_merge_file(file: UploadFile, budget: _UploadBudget) -> tuple[byt
             detail=f"Tipo de archivo no permitido: {suffix or 'sin extensión'}.",
         )
 
-    contents = await file.read()
-    if len(contents) > MAX_FILE_SIZE:
-        limit_mb = MAX_FILE_SIZE // (1024 * 1024)
-        raise HTTPException(
-            status_code=413,
-            detail=f"{filename} supera el máximo de {limit_mb} MB.",
-        )
-    budget.add(len(contents))
+    contents = await _read_upload_bytes(file, filename, budget)
 
     if suffix not in IMAGE_EXTENSIONS:
         if not looks_like_pdf(contents):
@@ -153,7 +169,7 @@ async def _read_merge_file(file: UploadFile, budget: _UploadBudget) -> tuple[byt
                 detail=f"{filename} no es un PDF válido.",
             )
         try:
-            return contents, count_pdf_pages(contents)
+            return contents, await asyncio.to_thread(count_pdf_pages, contents)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
@@ -167,6 +183,11 @@ async def health():
 
 @router.post("/upload", response_model=list[FileResult])
 async def upload_pdfs(files: list[UploadFile] = File(...)):
+    if len(files) > MAX_FILES_PER_REQUEST:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Máximo {MAX_FILES_PER_REQUEST} archivos por petición.",
+        )
     budget = _UploadBudget()
     results: list[FileResult] = []
     for file in files:
@@ -204,7 +225,10 @@ async def upload_pdfs(files: list[UploadFile] = File(...)):
 
 @router.get("/download/{zip_id}")
 async def download_zip(zip_id: str):
-    zip_path = pdf_service.get_zip_path(zip_id)
+    try:
+        zip_path = pdf_service.get_zip_path(zip_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="ZIP not found")
     if not zip_path.exists():
         raise HTTPException(status_code=404, detail="ZIP not found")
     return FileResponse(
@@ -216,6 +240,11 @@ async def download_zip(zip_id: str):
 
 @router.post("/merge", response_model=FileResult)
 async def merge_files(files: list[UploadFile] = File(...)):
+    if len(files) > MAX_FILES_PER_REQUEST:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Máximo {MAX_FILES_PER_REQUEST} archivos por petición.",
+        )
     budget = _UploadBudget()
     file_data: list[tuple[bytes, str]] = []
     total_pages = 0
@@ -250,6 +279,8 @@ async def merge_files(files: list[UploadFile] = File(...)):
             page_count=merged_pages,
             status="completed",
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return FileResult(
             filename="merged_output.pdf",
@@ -455,8 +486,9 @@ async def organize_thumbnail(file_id: str, page: int):
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+    except Exception:
+        logger.exception("Error generando miniatura %s/%s", file_id, page)
+        raise HTTPException(status_code=500, detail="No se pudo generar la miniatura.")
 
 
 @router.post("/organize/apply", response_model=FileResult)
@@ -491,7 +523,10 @@ async def organize_cleanup(file_id: str):
 
 @router.get("/download-pdf/{file_id}")
 async def download_pdf(file_id: str, name: str = "documento.pdf"):
-    pdf_path = pdf_service.get_pdf_path(file_id)
+    try:
+        pdf_path = pdf_service.get_pdf_path(file_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="PDF not found")
     if not pdf_path.exists():
         raise HTTPException(status_code=404, detail="PDF not found")
     return FileResponse(

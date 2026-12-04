@@ -6,8 +6,11 @@ from pypdf import PdfReader
 
 
 def looks_like_pdf(contents: bytes) -> bool:
-    """Cheap content sniffing: a real PDF starts with the %PDF- header."""
-    return contents.lstrip()[:5] == b"%PDF-"
+    """Cheap content sniffing: a real PDF starts with the %PDF- header.
+
+    Only the first bytes are sliced so a 50 MB upload is not copied.
+    """
+    return contents[:16].lstrip()[:5] == b"%PDF-"
 
 
 def count_pdf_pages(contents: bytes, *, allow_encrypted: bool = False) -> int:
@@ -22,20 +25,21 @@ def count_pdf_pages(contents: bytes, *, allow_encrypted: bool = False) -> int:
         raise ValueError("El archivo no es un PDF válido.") from exc
 
     if reader.is_encrypted:
-        if not allow_encrypted:
-            raise ValueError("El PDF está protegido con contraseña.")
         try:
-            reader.decrypt("")
+            decrypted = bool(reader.decrypt(""))
         except Exception:
-            # Cannot count without the password; the operation itself will
-            # validate it and report a proper error.
-            return 0
+            decrypted = False
+        if not decrypted:
+            if allow_encrypted:
+                # Cannot count without the real password; the operation itself
+                # will validate it and report a proper error.
+                return 0
+            raise ValueError("El PDF está protegido con contraseña.")
 
     try:
         return len(reader.pages)
     except Exception as exc:
         if allow_encrypted:
-            # Wrong/empty password: let the operation report the real error.
             return 0
         raise ValueError("No se pudo leer el PDF.") from exc
 
