@@ -1,15 +1,32 @@
 import asyncio
+import logging
 from pathlib import Path
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
-from app.config import ALLOWED_EXTENSIONS, ALLOWED_MERGE_EXTENSIONS, MAX_FILE_SIZE, IMAGE_EXTENSIONS
+from app.config import (
+    ALLOWED_EXTENSIONS,
+    ALLOWED_MERGE_EXTENSIONS,
+    IMAGE_EXTENSIONS,
+    MAX_FILE_SIZE,
+    MAX_FILES_PER_REQUEST,
+    MAX_JOB_CONCURRENCY,
+    MAX_PAGES,
+    MAX_TOTAL_UPLOAD,
+    ORGANIZE_MAX_PAGES,
+    SPLIT_MAX_PAGES,
+)
 from app.services.pdf_service import PdfService
+from app.services.pdf_validation import count_pdf_pages, looks_like_pdf
+
+logger = logging.getLogger("pdfeate.api")
 
 router = APIRouter(prefix="/api", tags=["pdf"])
 pdf_service = PdfService()
+
+_job_semaphore = asyncio.Semaphore(MAX_JOB_CONCURRENCY)
 
 
 class FileResult(BaseModel):
@@ -20,41 +37,175 @@ class FileResult(BaseModel):
     error_detail: str | None = None
 
 
-def _validate_file(file: UploadFile) -> None:
-    suffix = Path(file.filename or "").suffix.lower()
-    if suffix not in ALLOWED_EXTENSIONS:
+class _UploadBudget:
+    """Tracks the total size of every file in a single request."""
+
+    __slots__ = ("total",)
+
+    def __init__(self) -> None:
+        self.total = 0
+
+    def add(self, size: int) -> None:
+        self.total += size
+        if self.total > MAX_TOTAL_UPLOAD:
+            limit_mb = MAX_TOTAL_UPLOAD // (1024 * 1024)
+            raise HTTPException(
+                status_code=413,
+                detail=f"El tamaño total de los archivos supera el máximo de {limit_mb} MB.",
+            )
+
+
+def _error_message(exc: Exception, filename: str) -> str:
+    if isinstance(exc, ValueError):
+        return str(exc)
+    logger.exception("Error procesando %s", filename)
+    return "Error procesando el archivo."
+
+
+async def _run_heavy(fn, *args):
+    """Run a CPU-bound operation with backpressure instead of unlimited threads."""
+    acquired = False
+    try:
+        async with asyncio.timeout(5):
+            await _job_semaphore.acquire()
+            acquired = True
+    except TimeoutError:
+        if acquired:
+            _job_semaphore.release()
+        raise HTTPException(
+            status_code=503,
+            detail="El servidor está ocupado. Inténtalo de nuevo en unos segundos.",
+        )
+    except BaseException:
+        # Client disconnect or task cancellation: never strand a permit.
+        if acquired:
+            _job_semaphore.release()
+        raise
+    try:
+        return await asyncio.to_thread(fn, *args)
+    finally:
+        _job_semaphore.release()
+
+
+async def _read_upload_bytes(
+    file: UploadFile, filename: str, budget: "_UploadBudget"
+) -> bytes:
+    limit_mb = MAX_FILE_SIZE // (1024 * 1024)
+    declared = file.size
+    if declared is not None:
+        if declared > MAX_FILE_SIZE:
+            raise HTTPException(
+                status_code=413,
+                detail=f"{filename} supera el máximo de {limit_mb} MB.",
+            )
+        budget.add(declared)
+
+    contents = await file.read()
+
+    if declared is None:
+        if len(contents) > MAX_FILE_SIZE:
+            raise HTTPException(
+                status_code=413,
+                detail=f"{filename} supera el máximo de {limit_mb} MB.",
+            )
+        budget.add(len(contents))
+    return contents
+
+
+async def _read_file(
+    file: UploadFile,
+    budget: _UploadBudget,
+    *,
+    allowed: set[str],
+    max_pages: int,
+    allow_encrypted: bool = False,
+) -> tuple[bytes, int]:
+    filename = file.filename or "untitled"
+    suffix = Path(filename).suffix.lower()
+    if suffix not in allowed:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported file type: {suffix}. Only PDF allowed.",
+            detail=f"Tipo de archivo no permitido: {suffix or 'sin extensión'}.",
         )
 
+    contents = await _read_upload_bytes(file, filename, budget)
 
-def _validate_merge_file(file: UploadFile) -> None:
-    suffix = Path(file.filename or "").suffix.lower()
+    if not looks_like_pdf(contents):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{filename} no es un PDF válido.",
+        )
+
+    try:
+        pages = await asyncio.to_thread(
+            count_pdf_pages, contents, allow_encrypted=allow_encrypted
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if max_pages and pages > max_pages:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{filename} tiene {pages} páginas. El máximo para esta operación es {max_pages}.",
+        )
+    return contents, pages
+
+
+async def _read_merge_file(file: UploadFile, budget: _UploadBudget) -> tuple[bytes, int]:
+    filename = file.filename or "untitled"
+    suffix = Path(filename).suffix.lower()
     if suffix not in ALLOWED_MERGE_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported file type: {suffix}. Only PDF and image files allowed.",
+            detail=f"Tipo de archivo no permitido: {suffix or 'sin extensión'}.",
         )
+
+    contents = await _read_upload_bytes(file, filename, budget)
+
+    if suffix not in IMAGE_EXTENSIONS:
+        if not looks_like_pdf(contents):
+            raise HTTPException(
+                status_code=400,
+                detail=f"{filename} no es un PDF válido.",
+            )
+        try:
+            return contents, await asyncio.to_thread(count_pdf_pages, contents)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    return contents, 1
+
+
+@router.get("/health", include_in_schema=False)
+async def health():
+    return {"status": "ok"}
 
 
 @router.post("/upload", response_model=list[FileResult])
 async def upload_pdfs(files: list[UploadFile] = File(...)):
+    if len(files) > MAX_FILES_PER_REQUEST:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Máximo {MAX_FILES_PER_REQUEST} archivos por petición.",
+        )
+    budget = _UploadBudget()
     results: list[FileResult] = []
     for file in files:
+        filename = file.filename or "untitled"
         try:
-            _validate_file(file)
-            contents = await file.read()
-            if len(contents) > MAX_FILE_SIZE:
-                raise HTTPException(status_code=413, detail=f"{file.filename} exceeds size limit")
-
-            base_name, page_count, zip_id = await asyncio.to_thread(
-                pdf_service.process_pdf, contents, file.filename or "untitled"
+            contents, _ = await _read_file(
+                file,
+                budget,
+                allowed=ALLOWED_EXTENSIONS,
+                max_pages=MAX_PAGES,
+            )
+            _, page_count, zip_id = await _run_heavy(
+                pdf_service.process_pdf, contents, filename
             )
             results.append(
                 FileResult(
                     id=zip_id,
-                    filename=file.filename or "untitled",
+                    filename=filename,
                     page_count=page_count,
                     status="completed",
                 )
@@ -64,9 +215,9 @@ async def upload_pdfs(files: list[UploadFile] = File(...)):
         except Exception as exc:
             results.append(
                 FileResult(
-                    filename=file.filename or "untitled",
+                    filename=filename,
                     status="error",
-                    error_detail=str(exc),
+                    error_detail=_error_message(exc, filename),
                 )
             )
     return results
@@ -74,7 +225,10 @@ async def upload_pdfs(files: list[UploadFile] = File(...)):
 
 @router.get("/download/{zip_id}")
 async def download_zip(zip_id: str):
-    zip_path = pdf_service.get_zip_path(zip_id)
+    try:
+        zip_path = pdf_service.get_zip_path(zip_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="ZIP not found")
     if not zip_path.exists():
         raise HTTPException(status_code=404, detail="ZIP not found")
     return FileResponse(
@@ -86,40 +240,52 @@ async def download_zip(zip_id: str):
 
 @router.post("/merge", response_model=FileResult)
 async def merge_files(files: list[UploadFile] = File(...)):
+    if len(files) > MAX_FILES_PER_REQUEST:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Máximo {MAX_FILES_PER_REQUEST} archivos por petición.",
+        )
+    budget = _UploadBudget()
     file_data: list[tuple[bytes, str]] = []
-    filenames: list[str] = []
+    total_pages = 0
+
     for file in files:
+        filename = file.filename or "untitled"
         try:
-            _validate_merge_file(file)
-            contents = await file.read()
-            if len(contents) > MAX_FILE_SIZE:
-                raise HTTPException(status_code=413, detail=f"{file.filename} exceeds size limit")
-            file_data.append((contents, file.filename or "untitled"))
-            filenames.append(file.filename or "untitled")
+            contents, pages = await _read_merge_file(file, budget)
         except HTTPException:
             raise
         except Exception as exc:
             return FileResult(
-                filename=file.filename or "untitled",
+                filename=filename,
                 status="error",
-                error_detail=str(exc),
+                error_detail=_error_message(exc, filename),
             )
 
-    try:
-        file_id, total_pages = await asyncio.to_thread(
-            pdf_service.merge_files, file_data
+        total_pages += pages
+        file_data.append((contents, filename))
+
+    if total_pages > MAX_PAGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Los archivos suman {total_pages} páginas. El máximo para esta operación es {MAX_PAGES}.",
         )
+
+    try:
+        file_id, merged_pages = await _run_heavy(pdf_service.merge_files, file_data)
         return FileResult(
             id=file_id,
             filename="merged_output.pdf",
-            page_count=total_pages,
+            page_count=merged_pages,
             status="completed",
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         return FileResult(
             filename="merged_output.pdf",
             status="error",
-            error_detail=str(exc),
+            error_detail=_error_message(exc, "merged_output.pdf"),
         )
 
 
@@ -129,20 +295,23 @@ async def extract_pages(
     pages: str = Form(...),
     output: str = Form("zip"),
 ):
+    filename = file.filename or "untitled"
     try:
-        _validate_file(file)
-        contents = await file.read()
-        if len(contents) > MAX_FILE_SIZE:
-            raise HTTPException(status_code=413, detail=f"{file.filename} exceeds size limit")
+        contents, _ = await _read_file(
+            file,
+            _UploadBudget(),
+            allowed=ALLOWED_EXTENSIONS,
+            max_pages=SPLIT_MAX_PAGES,
+        )
         if output not in ("zip", "pdf"):
             raise HTTPException(status_code=400, detail="output debe ser 'zip' o 'pdf'.")
 
-        base_name, count, out_id = await asyncio.to_thread(
-            pdf_service.extract_pages, contents, file.filename or "untitled", pages, output
+        _, count, out_id = await _run_heavy(
+            pdf_service.extract_pages, contents, filename, pages, output
         )
         return FileResult(
             id=out_id,
-            filename=file.filename or "untitled",
+            filename=filename,
             page_count=count,
             status="completed",
         )
@@ -150,9 +319,9 @@ async def extract_pages(
         raise
     except Exception as exc:
         return FileResult(
-            filename=file.filename or "untitled",
+            filename=filename,
             status="error",
-            error_detail=str(exc),
+            error_detail=_error_message(exc, filename),
         )
 
 
@@ -163,22 +332,25 @@ async def add_watermark(
     opacity: float = Form(0.3),
     position: str = Form("center"),
 ):
+    filename = file.filename or "untitled"
     try:
-        _validate_file(file)
-        contents = await file.read()
-        if len(contents) > MAX_FILE_SIZE:
-            raise HTTPException(status_code=413, detail=f"{file.filename} exceeds size limit")
+        contents, _ = await _read_file(
+            file,
+            _UploadBudget(),
+            allowed=ALLOWED_EXTENSIONS,
+            max_pages=MAX_PAGES,
+        )
         if position not in ("center", "top-left", "bottom-right"):
             raise HTTPException(status_code=400, detail="Posición inválida.")
         if not text.strip():
             raise HTTPException(status_code=400, detail="El texto no puede estar vacío.")
 
-        base_name, total_pages, file_id = await asyncio.to_thread(
-            pdf_service.add_watermark, contents, file.filename or "untitled", text, opacity, position
+        _, total_pages, file_id = await _run_heavy(
+            pdf_service.add_watermark, contents, filename, text, opacity, position
         )
         return FileResult(
             id=file_id,
-            filename=file.filename or "untitled",
+            filename=filename,
             page_count=total_pages,
             status="completed",
         )
@@ -186,9 +358,9 @@ async def add_watermark(
         raise
     except Exception as exc:
         return FileResult(
-            filename=file.filename or "untitled",
+            filename=filename,
             status="error",
-            error_detail=str(exc),
+            error_detail=_error_message(exc, filename),
         )
 
 
@@ -197,20 +369,26 @@ async def protect_pdf(
     file: UploadFile = File(...),
     password: str = Form(...),
 ):
+    filename = file.filename or "untitled"
     try:
-        _validate_file(file)
-        contents = await file.read()
-        if len(contents) > MAX_FILE_SIZE:
-            raise HTTPException(status_code=413, detail=f"{file.filename} exceeds size limit")
+        contents, _ = await _read_file(
+            file,
+            _UploadBudget(),
+            allowed=ALLOWED_EXTENSIONS,
+            max_pages=SPLIT_MAX_PAGES,
+        )
         if len(password) < 4:
-            raise HTTPException(status_code=400, detail="La contraseña debe tener al menos 4 caracteres.")
+            raise HTTPException(
+                status_code=400,
+                detail="La contraseña debe tener al menos 4 caracteres.",
+            )
 
-        base_name, total_pages, file_id = await asyncio.to_thread(
-            pdf_service.protect_pdf, contents, file.filename or "untitled", password
+        _, total_pages, file_id = await _run_heavy(
+            pdf_service.protect_pdf, contents, filename, password
         )
         return FileResult(
             id=file_id,
-            filename=file.filename or "untitled",
+            filename=filename,
             page_count=total_pages,
             status="completed",
         )
@@ -218,9 +396,9 @@ async def protect_pdf(
         raise
     except Exception as exc:
         return FileResult(
-            filename=file.filename or "untitled",
+            filename=filename,
             status="error",
-            error_detail=str(exc),
+            error_detail=_error_message(exc, filename),
         )
 
 
@@ -229,18 +407,22 @@ async def unlock_pdf(
     file: UploadFile = File(...),
     password: str = Form(...),
 ):
+    filename = file.filename or "untitled"
     try:
-        _validate_file(file)
-        contents = await file.read()
-        if len(contents) > MAX_FILE_SIZE:
-            raise HTTPException(status_code=413, detail=f"{file.filename} exceeds size limit")
+        contents, _ = await _read_file(
+            file,
+            _UploadBudget(),
+            allowed=ALLOWED_EXTENSIONS,
+            max_pages=SPLIT_MAX_PAGES,
+            allow_encrypted=True,
+        )
 
-        base_name, total_pages, file_id = await asyncio.to_thread(
-            pdf_service.unlock_pdf, contents, file.filename or "untitled", password
+        _, total_pages, file_id = await _run_heavy(
+            pdf_service.unlock_pdf, contents, filename, password
         )
         return FileResult(
             id=file_id,
-            filename=file.filename or "untitled",
+            filename=filename,
             page_count=total_pages,
             status="completed",
         )
@@ -248,9 +430,9 @@ async def unlock_pdf(
         raise
     except Exception as exc:
         return FileResult(
-            filename=file.filename or "untitled",
+            filename=filename,
             status="error",
-            error_detail=str(exc),
+            error_detail=_error_message(exc, filename),
         )
 
 
@@ -266,18 +448,21 @@ class OrganizeApplyRequest(BaseModel):
 
 @router.post("/organize/upload", response_model=FileResult)
 async def organize_upload(file: UploadFile = File(...)):
+    filename = file.filename or "untitled"
     try:
-        _validate_file(file)
-        contents = await file.read()
-        if len(contents) > MAX_FILE_SIZE:
-            raise HTTPException(status_code=413, detail=f"{file.filename} exceeds size limit")
+        contents, _ = await _read_file(
+            file,
+            _UploadBudget(),
+            allowed=ALLOWED_EXTENSIONS,
+            max_pages=ORGANIZE_MAX_PAGES,
+        )
 
-        file_id, total_pages = await asyncio.to_thread(
-            pdf_service.organize_upload, contents, file.filename or "untitled"
+        file_id, total_pages = await _run_heavy(
+            pdf_service.organize_upload, contents, filename
         )
         return FileResult(
             id=file_id,
-            filename=file.filename or "untitled",
+            filename=filename,
             page_count=total_pages,
             status="completed",
         )
@@ -285,9 +470,9 @@ async def organize_upload(file: UploadFile = File(...)):
         raise
     except Exception as exc:
         return FileResult(
-            filename=file.filename or "untitled",
+            filename=filename,
             status="error",
-            error_detail=str(exc),
+            error_detail=_error_message(exc, filename),
         )
 
 
@@ -301,8 +486,9 @@ async def organize_thumbnail(file_id: str, page: int):
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+    except Exception:
+        logger.exception("Error generando miniatura %s/%s", file_id, page)
+        raise HTTPException(status_code=500, detail="No se pudo generar la miniatura.")
 
 
 @router.post("/organize/apply", response_model=FileResult)
@@ -310,7 +496,7 @@ async def organize_apply(req: OrganizeApplyRequest):
     try:
         if not req.pages:
             raise HTTPException(status_code=400, detail="No se especificaron páginas.")
-        file_id, total_pages = await asyncio.to_thread(
+        file_id, total_pages = await _run_heavy(
             pdf_service.apply_organization, req.file_id, [p.model_dump() for p in req.pages]
         )
         return FileResult(
@@ -325,7 +511,7 @@ async def organize_apply(req: OrganizeApplyRequest):
         return FileResult(
             filename="organizado.pdf",
             status="error",
-            error_detail=str(exc),
+            error_detail=_error_message(exc, "organizado.pdf"),
         )
 
 
@@ -337,7 +523,10 @@ async def organize_cleanup(file_id: str):
 
 @router.get("/download-pdf/{file_id}")
 async def download_pdf(file_id: str, name: str = "documento.pdf"):
-    pdf_path = pdf_service.get_pdf_path(file_id)
+    try:
+        pdf_path = pdf_service.get_pdf_path(file_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="PDF not found")
     if not pdf_path.exists():
         raise HTTPException(status_code=404, detail="PDF not found")
     return FileResponse(
@@ -353,18 +542,21 @@ async def compress_pdf(
     quality: int = Form(60),
     reduce_dpi: bool = Form(True),
 ):
+    filename = file.filename or "untitled"
     try:
-        _validate_file(file)
-        contents = await file.read()
-        if len(contents) > MAX_FILE_SIZE:
-            raise HTTPException(status_code=413, detail=f"{file.filename} exceeds size limit")
+        contents, _ = await _read_file(
+            file,
+            _UploadBudget(),
+            allowed=ALLOWED_EXTENSIONS,
+            max_pages=MAX_PAGES,
+        )
 
-        base_name, total_pages, file_id = await asyncio.to_thread(
-            pdf_service.compress_pdf, contents, file.filename or "untitled", quality, reduce_dpi
+        _, total_pages, file_id = await _run_heavy(
+            pdf_service.compress_pdf, contents, filename, quality, reduce_dpi
         )
         return FileResult(
             id=file_id,
-            filename=file.filename or "untitled",
+            filename=filename,
             page_count=total_pages,
             status="completed",
         )
@@ -372,9 +564,9 @@ async def compress_pdf(
         raise
     except Exception as exc:
         return FileResult(
-            filename=file.filename or "untitled",
+            filename=filename,
             status="error",
-            error_detail=str(exc),
+            error_detail=_error_message(exc, filename),
         )
 
 
@@ -385,18 +577,21 @@ async def split_pdf(
     every_n: int | None = Form(None),
     ranges: str | None = Form(None),
 ):
+    filename = file.filename or "untitled"
     try:
-        _validate_file(file)
-        contents = await file.read()
-        if len(contents) > MAX_FILE_SIZE:
-            raise HTTPException(status_code=413, detail=f"{file.filename} exceeds size limit")
+        contents, _ = await _read_file(
+            file,
+            _UploadBudget(),
+            allowed=ALLOWED_EXTENSIONS,
+            max_pages=SPLIT_MAX_PAGES,
+        )
 
-        base_name, total_pages, zip_id = await asyncio.to_thread(
-            pdf_service.split_pdf, contents, file.filename or "untitled", mode, every_n, ranges
+        _, total_pages, zip_id = await _run_heavy(
+            pdf_service.split_pdf, contents, filename, mode, every_n, ranges
         )
         return FileResult(
             id=zip_id,
-            filename=file.filename or "untitled",
+            filename=filename,
             page_count=total_pages,
             status="completed",
         )
@@ -404,7 +599,7 @@ async def split_pdf(
         raise
     except Exception as exc:
         return FileResult(
-            filename=file.filename or "untitled",
+            filename=filename,
             status="error",
-            error_detail=str(exc),
+            error_detail=_error_message(exc, filename),
         )

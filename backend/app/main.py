@@ -1,5 +1,7 @@
+import asyncio
+import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -7,22 +9,56 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.config import UPLOAD_DIR
+from app.config import CLEANUP_INTERVAL_SECONDS, UPLOAD_DIR, UPLOAD_TTL_SECONDS
 from app.routers.pdf_router import router as pdf_router
+from app.services.cleanup import sweep_uploads
+
+logger = logging.getLogger("pdfeate")
 
 # Built frontend (see Dockerfile). Overridable for local runs.
 FRONTEND_DIR = Path(
     os.getenv("FRONTEND_DIR", Path(__file__).resolve().parent.parent / "static")
 )
 
+IS_PRODUCTION = os.getenv("ENV", "").lower() in {"production", "prod"}
+
+
+async def _cleanup_loop() -> None:
+    while True:
+        await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
+        try:
+            removed = await asyncio.to_thread(
+                sweep_uploads, UPLOAD_DIR, UPLOAD_TTL_SECONDS
+            )
+            if removed:
+                logger.info("Limpieza de uploads: %d archivos eliminados", removed)
+        except Exception:
+            logger.exception("Error en la limpieza de uploads")
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     UPLOAD_DIR.mkdir(exist_ok=True)
-    yield
+    removed = await asyncio.to_thread(sweep_uploads, UPLOAD_DIR, UPLOAD_TTL_SECONDS)
+    if removed:
+        logger.info("Limpieza inicial: %d archivos eliminados", removed)
+
+    cleanup_task = asyncio.create_task(_cleanup_loop())
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await cleanup_task
 
 
-app = FastAPI(title="PDFeate", lifespan=lifespan)
+app = FastAPI(
+    title="PDFeate",
+    lifespan=lifespan,
+    docs_url=None if IS_PRODUCTION else "/docs",
+    redoc_url=None if IS_PRODUCTION else "/redoc",
+    openapi_url=None if IS_PRODUCTION else "/openapi.json",
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -44,7 +80,11 @@ if FRONTEND_DIR.is_dir():
     @app.get("/{full_path:path}", include_in_schema=False)
     async def serve_frontend(full_path: str):
         # Unknown API routes should 404 as JSON, not fall back to the SPA.
-        if full_path.startswith("api/"):
+        if full_path.startswith("api/") or full_path.split("/")[0] in {
+            "docs",
+            "redoc",
+            "openapi.json",
+        }:
             raise HTTPException(status_code=404, detail="Not found")
 
         if full_path:
