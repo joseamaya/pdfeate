@@ -1,4 +1,14 @@
+import pytest
 import pytest_asyncio
+
+from app.services.rate_limit import limiter
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    limiter.reset()
+    yield
+    limiter.reset()
 
 
 @pytest_asyncio.fixture

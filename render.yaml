@@ -10,3 +10,11 @@ services:
     envVars:
       - key: ENV
         value: production
+      - key: TRUST_FORWARDED_FOR
+        value: "true"
+      - key: LOG_LEVEL
+        value: INFO
+      - key: RATE_LIMIT_REQUESTS
+        value: "120"
+      - key: RATE_LIMIT_WINDOW_SECONDS
+        value: "60"

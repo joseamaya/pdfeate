@@ -72,7 +72,7 @@ jobs:
 
       - name: Smoke test container
         run: |
-          docker run -d --name pdfeate-ci -e PORT=8000 -e ENV=production -p 8000:8000 pdfeate:ci
+          docker run -d --name pdfeate-ci -e PORT=8000 -e ENV=production -e RATE_LIMIT_REQUESTS=2 -p 8000:8000 pdfeate:ci
           trap "docker logs pdfeate-ci || true; docker rm -f pdfeate-ci" EXIT
 
           for _ in $(seq 1 30); do
@@ -83,5 +83,9 @@ jobs:
           done
 
           curl -fsS http://localhost:8000/api/health
+          test -n "$(curl -s -D - -o /dev/null http://localhost:8000/api/health | grep -i '^x-request-id:')"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/)" = "200"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/docs)" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/nope)" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/nope)" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/nope)" = "429"
