@@ -54,11 +54,29 @@ Open http://localhost:5173
 
 ```bash
 make install    # Install Python + Node dependencies
+make install-dev # Install test dependencies too (pytest, httpx)
 make dev        # Start backend and frontend simultaneously
 make backend    # Backend only (port 8000)
 make frontend   # Frontend only (port 5173)
+make test       # Run backend (pytest) and frontend (vitest) tests
 make clean      # Kill servers and remove temporary files
 ```
+
+## Limits & configuration
+
+All limits are environment variables with sensible defaults; the server rejects oversized work with `400`/`413` before doing any expensive conversion, and returns `503` when the job queue is saturated.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAX_FILE_SIZE` | `52428800` (50 MB) | Max size per uploaded file |
+| `MAX_TOTAL_UPLOAD` | `104857600` (100 MB) | Max combined size per request |
+| `MAX_PAGES` | `100` | Max pages for rasterizing operations (convert, merge, compress, watermark) |
+| `MAX_JOB_CONCURRENCY` | `2` | Concurrent heavy jobs before answering `503` |
+| `UPLOAD_TTL_SECONDS` | `3600` | Generated ZIP/PDF files are deleted after this age |
+| `CLEANUP_INTERVAL_SECONDS` | `600` | How often the cleanup sweep runs |
+| `ENV` | unset | Set to `production` to disable `/docs`, `/redoc` and `/openapi.json` |
+
+Generated files are streamed page by page (Peak memory stays flat regardless of page count), merges use native `pypdf` so text remains selectable, and uploaded files are removed automatically after the TTL.
 
 ## Deploy on Render
 

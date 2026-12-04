@@ -1,11 +1,10 @@
 import io
-import os
+import re
 import subprocess
+import tempfile
 import uuid
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import IO
 
 from pdf2image import convert_from_bytes
 from PIL import Image, ImageDraw, ImageFont
@@ -22,66 +21,106 @@ from app.config import (
     THUMBNAIL_QUALITY,
     ORGANIZE_MAX_PAGES,
 )
+from app.services.pdf_validation import safe_stem
 
-_executor = ThreadPoolExecutor(max_workers=4)
+A4_WIDTH_IN = 8.27
+A4_HEIGHT_IN = 11.69
+
+
+def _page_sort_key(path: str) -> int:
+    """pdftoppm names pages with a numeric suffix; sort them numerically."""
+    match = re.search(r"-(\d+)\.\w+$", Path(path).name)
+    return int(match.group(1)) if match else 0
+
+
+def _a4_canvas(img: Image.Image) -> Image.Image:
+    a4_w = int(A4_WIDTH_IN * PDF_DPI)
+    a4_h = int(A4_HEIGHT_IN * PDF_DPI)
+    page = Image.new("RGB", (a4_w, a4_h), (255, 255, 255))
+    img.thumbnail((a4_w, a4_h), Image.LANCZOS)
+    page.paste(img, ((a4_w - img.width) // 2, (a4_h - img.height) // 2))
+    return page
+
+
+def _images_to_pdf(image_paths: list[Path], output_path: Path, quality: int) -> None:
+    """Assemble a PDF from image files. Images are loaded lazily, one at a time."""
+    images = [Image.open(path) for path in image_paths]
+    try:
+        images[0].save(
+            output_path,
+            save_all=True,
+            append_images=images[1:],
+            format="PDF",
+            quality=quality,
+        )
+    finally:
+        for image in images:
+            image.close()
 
 
 class PdfService:
-    @staticmethod
-    def _page_to_jpg(image: Image.Image) -> bytes:
-        buffer = io.BytesIO()
-        image.save(buffer, format="JPEG", quality=JPG_QUALITY)
-        return buffer.getvalue()
-
     def process_pdf(self, file_bytes: bytes, filename: str) -> tuple[str, int, str]:
-        base_name = Path(filename).stem
-        images = convert_from_bytes(file_bytes, dpi=200)
-        total = len(images)
-        jpg_bytes_list = list(_executor.map(self._page_to_jpg, images))
-
+        base_name = safe_stem(filename)
         zip_id = uuid.uuid4().hex
         zip_path = UPLOAD_DIR / f"{zip_id}.zip"
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            for i, jpg_data in enumerate(jpg_bytes_list, start=1):
-                zf.writestr(f"{base_name}_page_{i}.jpg", jpg_data)
 
-        return base_name, total, zip_id
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = convert_from_bytes(
+                file_bytes,
+                dpi=PDF_DPI,
+                fmt="jpeg",
+                jpegopt={"quality": JPG_QUALITY},
+                output_folder=tmp,
+                paths_only=True,
+                thread_count=1,
+            )
+            if not paths:
+                raise ValueError("El PDF no contiene páginas.")
+            paths.sort(key=_page_sort_key)
+
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                for i, path in enumerate(paths, start=1):
+                    zf.write(path, arcname=f"{base_name}_page_{i}.jpg")
+
+        return base_name, len(paths), zip_id
 
     def merge_files(self, file_list: list[tuple[bytes, str]]) -> tuple[str, int]:
-        images: list[Image.Image] = []
-        for file_bytes, filename in file_list:
-            suffix = Path(filename).suffix.lower()
-            if suffix == ".pdf":
-                pages = convert_from_bytes(file_bytes, dpi=PDF_DPI)
-                images.extend(pages)
-            else:
+        writer = PdfWriter()
+        readers = []
+        total = 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for idx, (file_bytes, filename) in enumerate(file_list):
+                suffix = Path(filename).suffix.lower()
+                if suffix == ".pdf":
+                    reader = PdfReader(io.BytesIO(file_bytes))
+                    if reader.is_encrypted:
+                        raise ValueError(f"{filename} está protegido con contraseña.")
+                    readers.append(reader)
+                    for page in reader.pages:
+                        writer.add_page(page)
+                    total += len(reader.pages)
+                    continue
+
                 img = Image.open(io.BytesIO(file_bytes))
-                if img.mode != "RGB":
-                    img = img.convert("RGB")
-                images.append(img)
+                try:
+                    canvas = _a4_canvas(img.convert("RGB"))
+                    page_path = Path(tmp) / f"image_{idx}.pdf"
+                    canvas.save(page_path, format="PDF", quality=JPG_QUALITY)
+                finally:
+                    img.close()
 
-        total = len(images)
-        a4_w = int(8.27 * PDF_DPI)
-        a4_h = int(11.69 * PDF_DPI)
+                image_reader = PdfReader(page_path)
+                readers.append(image_reader)
+                writer.add_page(image_reader.pages[0])
+                total += 1
 
-        a4_pages: list[Image.Image] = []
-        for img in images:
-            page = Image.new("RGB", (a4_w, a4_h), (255, 255, 255))
-            img.thumbnail((a4_w, a4_h), Image.LANCZOS)
-            x = (a4_w - img.width) // 2
-            y = (a4_h - img.height) // 2
-            page.paste(img, (x, y))
-            a4_pages.append(page)
+        if total == 0:
+            raise ValueError("No hay páginas para unir.")
 
         file_id = uuid.uuid4().hex
         output_path = UPLOAD_DIR / f"{file_id}.pdf"
-        a4_pages[0].save(
-            output_path,
-            save_all=True,
-            append_images=a4_pages[1:],
-            format="PDF",
-            quality=JPG_QUALITY,
-        )
+        writer.write(output_path)
         return file_id, total
 
     @staticmethod
@@ -134,7 +173,7 @@ class PdfService:
         every_n: int | None = None,
         ranges: str | None = None,
     ) -> tuple[str, int, str]:
-        base_name = Path(filename).stem
+        base_name = safe_stem(filename)
         reader = PdfReader(io.BytesIO(file_bytes))
         total_pages = len(reader.pages)
         if total_pages == 0:
@@ -164,7 +203,7 @@ class PdfService:
     def compress_pdf(
         self, file_bytes: bytes, filename: str, quality: int = COMPRESS_QUALITY, reduce_dpi: bool = True
     ) -> tuple[str, int, str]:
-        base_name = Path(filename).stem
+        base_name = safe_stem(filename)
         file_id = uuid.uuid4().hex
         output_path = UPLOAD_DIR / f"{file_id}.pdf"
 
@@ -207,16 +246,21 @@ class PdfService:
     @staticmethod
     def _compress_with_pillow(file_bytes: bytes, output_path: Path, quality: int, reduce_dpi: bool) -> int:
         dpi = COMPRESS_DPI if reduce_dpi else PDF_DPI
-        images = convert_from_bytes(file_bytes, dpi=dpi)
-        total = len(images)
-        images[0].save(
-            output_path,
-            save_all=True,
-            append_images=images[1:],
-            format="PDF",
-            quality=quality,
-        )
-        return total
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = convert_from_bytes(
+                file_bytes,
+                dpi=dpi,
+                fmt="jpeg",
+                jpegopt={"quality": quality},
+                output_folder=tmp,
+                paths_only=True,
+                thread_count=1,
+            )
+            if not paths:
+                raise ValueError("El PDF no contiene páginas.")
+            paths.sort(key=_page_sort_key)
+            _images_to_pdf(paths, output_path, quality)
+            return len(paths)
 
     def organize_upload(self, file_bytes: bytes, filename: str) -> tuple[str, int]:
         file_id = uuid.uuid4().hex
@@ -233,12 +277,29 @@ class PdfService:
                 f"El límite máximo es {ORGANIZE_MAX_PAGES}."
             )
 
-        images = convert_from_bytes(file_bytes, dpi=72)
-        for i, img in enumerate(images, start=1):
-            thumb = img.copy()
-            thumb.thumbnail((THUMBNAIL_SIZE, int(THUMBNAIL_SIZE * 1.4)))
-            thumb_path = UPLOAD_DIR / f"{file_id}_thumb_{i}.jpg"
-            thumb.save(thumb_path, "JPEG", quality=THUMBNAIL_QUALITY)
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = convert_from_bytes(
+                file_bytes,
+                dpi=72,
+                fmt="jpeg",
+                output_folder=tmp,
+                paths_only=True,
+                thread_count=1,
+            )
+            paths.sort(key=_page_sort_key)
+            for i, path in enumerate(paths, start=1):
+                with Image.open(path) as img:
+                    thumb = img.copy()
+                try:
+                    thumb.thumbnail((THUMBNAIL_SIZE, int(THUMBNAIL_SIZE * 1.4)))
+                    thumb.save(
+                        UPLOAD_DIR / f"{file_id}_thumb_{i}.jpg",
+                        "JPEG",
+                        quality=THUMBNAIL_QUALITY,
+                    )
+                finally:
+                    thumb.close()
+
         return file_id, total_pages
 
     @staticmethod
@@ -317,7 +378,7 @@ class PdfService:
         return pages
 
     def extract_pages(self, file_bytes: bytes, filename: str, pages_str: str, output_mode: str = "zip") -> tuple[str, int, str]:
-        base_name = Path(filename).stem
+        base_name = safe_stem(filename)
         reader = PdfReader(io.BytesIO(file_bytes))
         total_pages = len(reader.pages)
         if total_pages == 0:
@@ -348,11 +409,10 @@ class PdfService:
     def add_watermark(self, file_bytes: bytes, filename: str, text: str, opacity: float = 0.3, position: str = "center") -> tuple[str, int, str]:
         if not text:
             raise ValueError("El texto de la marca de agua no puede estar vacío.")
-        base_name = Path(filename).stem
-        images = convert_from_bytes(file_bytes, dpi=PDF_DPI)
-        total = len(images)
+        base_name = safe_stem(filename)
+        file_id = uuid.uuid4().hex
+        output_path = UPLOAD_DIR / f"{file_id}.pdf"
 
-        result_images: list[Image.Image] = []
         font = None
         for path in [
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -362,48 +422,59 @@ class PdfService:
                 font = ImageFont.truetype(path, size=48)
                 break
 
-        for img in images:
-            overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
-            draw = ImageDraw.Draw(overlay)
+        alpha = int(255 * max(0.0, min(1.0, opacity)))
 
-            alpha = int(255 * max(0.0, min(1.0, opacity)))
-            bbox = draw.textbbox((0, 0), text, font=font)
-            tw = bbox[2] - bbox[0]
-            th = bbox[3] - bbox[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = convert_from_bytes(
+                file_bytes,
+                dpi=PDF_DPI,
+                fmt="jpeg",
+                jpegopt={"quality": JPG_QUALITY},
+                output_folder=tmp,
+                paths_only=True,
+                thread_count=1,
+            )
+            if not paths:
+                raise ValueError("El PDF no contiene páginas.")
+            paths.sort(key=_page_sort_key)
 
-            if position == "center":
-                x = (img.width - tw) // 2
-                y = (img.height - th) // 2
-            elif position == "top-left":
-                x = y = 30
-            elif position == "bottom-right":
-                x = img.width - tw - 30
-                y = img.height - th - 30
-            else:
-                x = (img.width - tw) // 2
-                y = (img.height - th) // 2
+            watermarked_paths: list[Path] = []
+            for i, path in enumerate(paths, start=1):
+                with Image.open(path) as img:
+                    img = img.convert("RGB")
 
-            draw.text((x, y), text, fill=(128, 128, 128, alpha), font=font)
-            img_rgba = img.convert("RGBA")
-            watermarked = Image.alpha_composite(img_rgba, overlay)
-            result_images.append(watermarked.convert("RGB"))
+                    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+                    draw = ImageDraw.Draw(overlay)
+                    bbox = draw.textbbox((0, 0), text, font=font)
+                    tw = bbox[2] - bbox[0]
+                    th = bbox[3] - bbox[1]
 
-        file_id = uuid.uuid4().hex
-        output_path = UPLOAD_DIR / f"{file_id}.pdf"
-        result_images[0].save(
-            output_path,
-            save_all=True,
-            append_images=result_images[1:],
-            format="PDF",
-            quality=JPG_QUALITY,
-        )
-        return base_name, total, file_id
+                    if position == "top-left":
+                        x = y = 30
+                    elif position == "bottom-right":
+                        x = img.width - tw - 30
+                        y = img.height - th - 30
+                    else:
+                        x = (img.width - tw) // 2
+                        y = (img.height - th) // 2
+
+                    draw.text((x, y), text, fill=(128, 128, 128, alpha), font=font)
+                    watermarked = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
+
+                    out_path = Path(tmp) / f"wm_{i}.jpg"
+                    watermarked.save(out_path, "JPEG", quality=JPG_QUALITY)
+                    watermarked.close()
+                    watermarked_paths.append(out_path)
+
+            _images_to_pdf(watermarked_paths, output_path, JPG_QUALITY)
+
+        return base_name, len(watermarked_paths), file_id
 
     @staticmethod
     def protect_pdf(file_bytes: bytes, filename: str, password: str) -> tuple[str, int, str]:
         if not password:
             raise ValueError("La contraseña no puede estar vacía.")
-        base_name = Path(filename).stem
+        base_name = safe_stem(filename)
         reader = PdfReader(io.BytesIO(file_bytes))
         total_pages = len(reader.pages)
         writer = PdfWriter()
@@ -419,11 +490,14 @@ class PdfService:
     def unlock_pdf(file_bytes: bytes, filename: str, password: str) -> tuple[str, int, str]:
         if not password:
             raise ValueError("La contraseña no puede estar vacía.")
-        base_name = Path(filename).stem
+        base_name = safe_stem(filename)
         reader = PdfReader(io.BytesIO(file_bytes))
         if reader.is_encrypted:
             try:
-                reader.decrypt(password)
+                if not reader.decrypt(password):
+                    raise ValueError("Contraseña incorrecta.")
+            except ValueError:
+                raise
             except Exception:
                 raise ValueError("Contraseña incorrecta.")
         total_pages = len(reader.pages)
@@ -442,10 +516,3 @@ class PdfService:
     @staticmethod
     def get_pdf_path(file_id: str) -> Path:
         return UPLOAD_DIR / f"{file_id}.pdf"
-
-    @staticmethod
-    def get_zip_io(zip_id: str) -> IO[bytes]:
-        path = UPLOAD_DIR / f"{zip_id}.zip"
-        if not path.exists():
-            raise FileNotFoundError(f"ZIP {zip_id} not found")
-        return open(path, "rb")
