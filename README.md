@@ -1,5 +1,7 @@
 # PDFeate
 
+![CI](https://github.com/joseamaya/pdfeate/actions/workflows/ci.yml/badge.svg)
+
 Browser-based PDF manipulation platform. Inspired by iLovePDF.
 
 ## Features

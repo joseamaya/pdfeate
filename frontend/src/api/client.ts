@@ -32,6 +32,47 @@ function uploadFormData(url: string, formData: FormData, onProgress?: (pct: numb
   });
 }
 
+const STATUS_MESSAGES: Record<number, string> = {
+  413: "El archivo es demasiado grande o supera el límite de la operación.",
+  429: "Demasiadas solicitudes. Espera un momento e inténtalo de nuevo.",
+  503: "El servidor está ocupado. Inténtalo de nuevo en unos segundos.",
+};
+
+function formatDetail(detail: unknown): string {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((item) =>
+        item && typeof item === "object" && "msg" in item
+          ? String((item as { msg: unknown }).msg)
+          : "",
+      )
+      .filter(Boolean)
+      .join(" ");
+  }
+  return "";
+}
+
+/** Turn an API response into a readable Error (never raw JSON). */
+async function apiError(res: Response, fallback: string): Promise<Error> {
+  let raw: string;
+  try {
+    raw = await res.text();
+  } catch {
+    raw = "";
+  }
+
+  let detail: string;
+  try {
+    const body = JSON.parse(raw) as { detail?: unknown };
+    detail = formatDetail(body?.detail);
+  } catch {
+    detail = raw.trim();
+  }
+
+  return new Error(detail || STATUS_MESSAGES[res.status] || fallback);
+}
+
 export async function uploadPdfs(
   files: File[],
   onProgress?: (pct: number) => void,
@@ -42,8 +83,7 @@ export async function uploadPdfs(
   const res = await uploadFormData("/api/upload", formData, onProgress);
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || "Upload failed");
+    throw await apiError(res, "No se pudo convertir el PDF.");
   }
 
   return res.json();
@@ -59,8 +99,7 @@ export async function mergeUpload(
   const res = await uploadFormData("/api/merge", formData, onProgress);
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || "Merge failed");
+    throw await apiError(res, "No se pudieron unir los archivos.");
   }
 
   return res.json();
@@ -82,8 +121,7 @@ export async function splitPdf(
   const res = await uploadFormData("/api/split", formData, onProgress);
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || "Split failed");
+    throw await apiError(res, "No se pudo dividir el PDF.");
   }
 
   return res.json();
@@ -103,8 +141,7 @@ export async function compressPdf(
   const res = await uploadFormData("/api/compress", formData, onProgress);
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || "Compress failed");
+    throw await apiError(res, "No se pudo comprimir el PDF.");
   }
 
   return res.json();
@@ -125,8 +162,7 @@ export async function organizeUpload(
   const res = await uploadFormData("/api/organize/upload", formData, onProgress);
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || "Upload failed");
+    throw await apiError(res, "No se pudo subir el PDF.");
   }
 
   return res.json();
@@ -140,8 +176,7 @@ export async function organizeApply(fileId: string, pages: PageOp[]): Promise<Up
   });
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || "Apply failed");
+    throw await apiError(res, "No se pudieron aplicar los cambios.");
   }
 
   return res.json();
@@ -169,8 +204,7 @@ export async function extractPages(
   const res = await uploadFormData("/api/extract", formData, onProgress);
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || "Extract failed");
+    throw await apiError(res, "No se pudieron extraer las páginas.");
   }
 
   return res.json();
@@ -192,8 +226,7 @@ export async function addWatermark(
   const res = await uploadFormData("/api/watermark", formData, onProgress);
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || "Watermark failed");
+    throw await apiError(res, "No se pudo añadir la marca de agua.");
   }
 
   return res.json();
@@ -211,8 +244,7 @@ export async function protectPdf(
   const res = await uploadFormData("/api/protect", formData, onProgress);
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || "Protect failed");
+    throw await apiError(res, "No se pudo proteger el PDF.");
   }
 
   return res.json();
@@ -230,8 +262,7 @@ export async function unlockPdf(
   const res = await uploadFormData("/api/unlock", formData, onProgress);
 
   if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || "Unlock failed");
+    throw await apiError(res, "No se pudo quitar la contraseña.");
   }
 
   return res.json();

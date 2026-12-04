@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import {
   DndContext,
   closestCenter,
@@ -20,6 +20,7 @@ import type { UploadResult, PageOp } from "../api/client";
 import ProgressBar from "./ProgressBar";
 import ErrorState from "./ErrorState";
 import EmptyState from "./EmptyState";
+import Dropzone from "./Dropzone";
 import { useToast } from "./Toast";
 
 interface OrganizePage {
@@ -32,7 +33,6 @@ type Phase = "upload" | "grid" | "result";
 
 export default function OrganizeUpload() {
   const [phase, setPhase] = useState<Phase>("upload");
-  const [dragOver, setDragOver] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileId, setFileId] = useState<string | null>(null);
   const [originalName, setOriginalName] = useState("");
@@ -42,7 +42,6 @@ export default function OrganizeUpload() {
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<UploadResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
 
   const sensors = useSensors(
@@ -229,26 +228,12 @@ export default function OrganizeUpload() {
         />
       )}
 
-      <div
-        className={`border-2 border-dashed rounded-xl p-12 text-center cursor-pointer bg-card transition-all hover:border-primary hover:bg-primary-light ${
-          dragOver ? "border-primary bg-primary-light scale-[1.01]" : "border-border"
-        }`}
-        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={(e) => { e.preventDefault(); setDragOver(false); handleFiles(e.dataTransfer.files); }}
-        onClick={() => !selectedFile && inputRef.current?.click()}
-      >
-        <input
-          type="file"
-          accept=".pdf"
-          ref={inputRef}
-          style={{ display: "none" }}
-          onChange={(e) => handleFiles(e.target.files)}
-        />
-        <p className="text-text-secondary">
-          Arrastra un PDF aquí o haz clic para seleccionarlo
-        </p>
-      </div>
+      <Dropzone
+        onFiles={handleFiles}
+        accept=".pdf"
+        disabled={uploading}
+        hint="Arrastra un PDF aquí o haz clic para seleccionarlo"
+      />
 
       {selectedFile && (
         <div className="mt-4 bg-card border border-border rounded-xl p-4 animate-fade-in">

@@ -5,15 +5,13 @@ import Skeleton from "../components/Skeleton";
 import ProgressBar from "../components/ProgressBar";
 import EmptyState from "../components/EmptyState";
 import ErrorState from "../components/ErrorState";
+import Dropzone from "../components/Dropzone";
 import { useToast } from "../components/Toast";
 
 export default function MergeSection() {
   const { loading, error, result, progress, execute, reset, setResult, setProgress } = usePdfOperation();
   const {
     selectedFiles,
-    dragOver,
-    inputRef,
-    setDragOver,
     handleFiles,
     removeFile,
     clearFiles,
@@ -55,27 +53,13 @@ export default function MergeSection() {
         />
       )}
 
-      <div
-        className={`border-2 border-dashed rounded-xl p-12 text-center cursor-pointer bg-card transition-all hover:border-primary hover:bg-primary-light ${
-          dragOver ? "border-primary bg-primary-light scale-[1.01]" : "border-border"
-        }`}
-        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={(e) => { e.preventDefault(); setDragOver(false); handleFiles(e.dataTransfer.files); }}
-        onClick={() => inputRef.current?.click()}
-      >
-        <input
-          type="file"
-          accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.bmp,.tiff"
-          multiple
-          ref={inputRef}
-          style={{ display: "none" }}
-          onChange={(e) => handleFiles(e.target.files)}
-        />
-        <p className="text-text-secondary">
-          Arrastra PDFs e imágenes aquí o haz clic para seleccionarlos
-        </p>
-      </div>
+      <Dropzone
+        onFiles={handleFiles}
+        accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.bmp,.tiff"
+        multiple
+        disabled={loading}
+        hint="Arrastra PDFs e imágenes aquí o haz clic para seleccionarlos"
+      />
 
       {selectedFiles.length > 0 && !result && (
         <div className="mt-4 bg-card border border-border rounded-xl p-4 animate-fade-in">
