@@ -17,9 +17,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -40,9 +40,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
           cache: npm
@@ -65,7 +65,7 @@ jobs:
     timeout-minutes: 25
     needs: [backend, frontend]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Build image
         run: docker build -t pdfeate:ci .
@@ -92,6 +92,10 @@ jobs:
           test -n "$(curl -s -D - -o /dev/null http://localhost:8000/api/health | grep -i '^x-request-id:')"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/)" = "200"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/docs)" = "404"
+          grep -qi '^cache-control: no-cache' <(curl -s -D - -o /dev/null http://localhost:8000/)
+          asset=$(curl -s http://localhost:8000/ | grep -o '/assets/[^"]*\.js' | head -1)
+          test -n "$asset"
+          grep -qi '^cache-control: public, max-age=31536000, immutable' <(curl -s -D - -o /dev/null "http://localhost:8000$asset")
 
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/nope)" = "404"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/nope)" = "404"

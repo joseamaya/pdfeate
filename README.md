@@ -137,6 +137,7 @@ All routes are under `/api`.
 | `POST` | `/api/organize/apply` | Apply page changes |
 | `DELETE` | `/api/organize/cleanup/{id}` | Clean up temporary files |
 | `GET` | `/api/download-pdf/{file_id}` | Download PDF |
+| `GET` | `/api/limits` | Current limits (used for client-side validation) |
 
 ## Project structure
 

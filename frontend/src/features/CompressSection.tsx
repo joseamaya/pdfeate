@@ -11,6 +11,7 @@ import { useToast } from "../components/Toast";
 
 export default function CompressSection() {
   const { loading, error, result, progress, execute, reset, setResult, setProgress } = usePdfOperation();
+  const { toast } = useToast();
   const {
     selectedFiles,
     handleFiles,
@@ -19,10 +20,10 @@ export default function CompressSection() {
   } = useFileUpload({
     multiple: false,
     validate: (f) => f.type === "application/pdf" || f.name.endsWith(".pdf"),
+    onError: (message) => toast(message, "error"),
   });
   const [quality, setQuality] = useState(60);
   const [reduceDpi, setReduceDpi] = useState(true);
-  const { toast } = useToast();
 
   const file = selectedFiles[0] ?? null;
 

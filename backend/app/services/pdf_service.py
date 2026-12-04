@@ -1,4 +1,6 @@
+import contextlib
 import io
+import os
 import re
 import subprocess
 import tempfile
@@ -334,7 +336,17 @@ class PdfService:
                 raise ValueError(f"Página {page} no encontrada")
             thumb = images[0]
             thumb.thumbnail((THUMBNAIL_SIZE, int(THUMBNAIL_SIZE * 1.4)))
-            thumb.save(thumb_path, "JPEG", quality=THUMBNAIL_QUALITY)
+            # Write atomically: two concurrent requests for the same page must
+            # never let a reader stream a half-written JPEG.
+            fd, tmp_name = tempfile.mkstemp(dir=UPLOAD_DIR, suffix=".jpg")
+            os.close(fd)
+            try:
+                thumb.save(tmp_name, "JPEG", quality=THUMBNAIL_QUALITY)
+                os.replace(tmp_name, thumb_path)
+            finally:
+                if os.path.exists(tmp_name):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(tmp_name)
         return thumb_path
 
     def apply_organization(self, file_id: str, page_ops: list[dict]) -> tuple[str, int]:

@@ -5,3 +5,5 @@ backend/uploads/
 frontend/dist/
 .env
 .idea/
+
+opencode.json

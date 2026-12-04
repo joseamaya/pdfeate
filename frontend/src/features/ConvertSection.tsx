@@ -12,6 +12,7 @@ import { useToast } from "../components/Toast";
 
 export default function ConvertSection() {
   const { loading, error, progress, execute, reset, setProgress } = usePdfOperation();
+  const { toast } = useToast();
   const {
     selectedFiles,
     handleFiles,
@@ -20,9 +21,9 @@ export default function ConvertSection() {
   } = useFileUpload({
     multiple: true,
     validate: (f) => f.type === "application/pdf" || f.name.endsWith(".pdf"),
+    onError: (message) => toast(message, "error"),
   });
   const [results, setResults] = useState<UploadResult[]>([]);
-  const { toast } = useToast();
 
   function handleUpload() {
     if (selectedFiles.length === 0) return;

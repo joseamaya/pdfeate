@@ -11,6 +11,7 @@ import { useToast } from "../components/Toast";
 
 export default function SplitSection() {
   const { loading, error, result, progress, execute, reset, setResult, setProgress } = usePdfOperation();
+  const { toast } = useToast();
   const {
     selectedFiles,
     handleFiles,
@@ -19,13 +20,13 @@ export default function SplitSection() {
   } = useFileUpload({
     multiple: false,
     validate: (f) => f.type === "application/pdf" || f.name.endsWith(".pdf"),
+    onError: (message) => toast(message, "error"),
   });
   const [mode, setMode] = useState("all");
   const [everyN, setEveryN] = useState(2);
   const [ranges, setRanges] = useState("");
   const [rangesTouched, setRangesTouched] = useState(false);
   const rangesInvalid = rangesTouched && mode === "ranges" && ranges.trim().length > 0 && !/^(\d+(-\d+)?)(\s*,\s*\d+(-\d+)?)*$/.test(ranges.trim());
-  const { toast } = useToast();
 
   const file = selectedFiles[0] ?? null;
 
