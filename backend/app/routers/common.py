@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from app.config import (
     ALLOWED_MERGE_EXTENSIONS,
     IMAGE_EXTENSIONS,
+    MAX_BACKGROUND_CONCURRENCY,
     MAX_FILE_SIZE,
     MAX_JOB_CONCURRENCY,
     MAX_TOTAL_UPLOAD,
@@ -19,6 +20,9 @@ logger = logging.getLogger("pdfeate.api")
 
 pdf_service = PdfService()
 job_semaphore = asyncio.Semaphore(MAX_JOB_CONCURRENCY)
+# Background jobs get their own capacity: they must never consume the permits
+# that keep synchronous endpoints responsive (and vice versa).
+background_semaphore = asyncio.Semaphore(MAX_BACKGROUND_CONCURRENCY)
 
 
 class FileResult(BaseModel):
@@ -77,6 +81,19 @@ async def run_heavy(fn, *args):
         return await asyncio.to_thread(fn, *args)
     finally:
         job_semaphore.release()
+
+
+async def run_background(fn, *args, on_start=None):
+    """Run a background job without ever rejecting it.
+
+    Background jobs wait for their own permit instead of returning 503, and
+    ``on_start`` fires once the permit is acquired so the job can report
+    "queued" while it waits.
+    """
+    async with background_semaphore:
+        if on_start is not None:
+            on_start()
+        return await asyncio.to_thread(fn, *args)
 
 
 async def read_upload_bytes(

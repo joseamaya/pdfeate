@@ -20,6 +20,18 @@ export interface JobSnapshot {
   error: string | null;
 }
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly retryAfter: number | null;
+
+  constructor(message: string, status: number, retryAfter: number | null = null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.retryAfter = retryAfter;
+  }
+}
+
 function uploadFormData(url: string, formData: FormData, onProgress?: (pct: number) => void): Promise<Response> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -96,7 +108,18 @@ async function apiError(res: Response, fallback: string): Promise<Error> {
     }
   }
 
-  return new Error(detail || statusMessage || fallback);
+  return new ApiError(
+    detail || statusMessage || fallback,
+    res.status,
+    retryAfterSeconds(res),
+  );
+}
+
+function retryAfterSeconds(res: Response): number | null {
+  const header = res.headers.get("retry-after");
+  if (!header) return null;
+  const seconds = Number(header);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
 }
 
 export async function uploadPdfs(
@@ -313,10 +336,18 @@ export async function getJob(
   jobId: string,
   signal?: AbortSignal,
 ): Promise<JobSnapshot> {
-  const res = await fetch(`/api/jobs/${jobId}`, { signal });
+  // Combine the caller's signal with a per-request timeout so a stalled
+  // response cannot hang the poll loop forever.
+  const timeout = AbortSignal.timeout(15_000);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+
+  const res = await fetch(`/api/jobs/${jobId}`, { signal: combined });
   if (!res.ok) {
     if (res.status === 404) {
-      throw new Error("El trabajo ya no está disponible. Inténtalo de nuevo.");
+      throw new ApiError(
+        "El trabajo ya no está disponible. Inténtalo de nuevo.",
+        404,
+      );
     }
     throw await apiError(res, "No se pudo consultar el estado del trabajo.");
   }

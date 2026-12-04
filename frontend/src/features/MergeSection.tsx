@@ -67,6 +67,7 @@ export default function MergeSection() {
       <Dropzone
         onFiles={(files) => {
           reset();
+          setResult(null);
           handleFiles(files);
         }}
         accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.bmp,.tiff"

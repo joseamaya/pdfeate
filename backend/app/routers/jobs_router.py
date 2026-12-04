@@ -19,9 +19,10 @@ from app.routers.common import (
     pdf_service,
     read_file,
     read_merge_file,
-    run_heavy,
+    run_background,
 )
-from app.services.jobs import jobs
+from app.services.jobs import JobCapacityError, jobs
+from app.services.observability import capture_exception
 
 logger = logging.getLogger("pdfeate.jobs")
 
@@ -130,21 +131,26 @@ async def _prepare_payload(
 
 
 async def _execute(job_id: str, operation: str, payload) -> None:
-    try:
-        jobs.set_stage(job_id, "preparando", 10)
+    label = "job"
+    if operation == "convert" and payload:
+        label = payload[0][1]
+    elif operation in {"split", "compress"}:
+        label = payload[1]
 
+    try:
         if operation == "convert":
             items: list[tuple[bytes, str]] = payload
             results: list[FileResult] = []
             total = len(items)
             for index, (contents, filename) in enumerate(items, start=1):
-                jobs.set_stage(
-                    job_id,
-                    f"convirtiendo {filename} ({index}/{total})",
-                    15 + int(75 * (index - 1) / max(total, 1)),
-                )
-                _, pages, zip_id = await run_heavy(
-                    pdf_service.process_pdf, contents, filename
+                progress = 15 + int(75 * (index - 1) / max(total, 1))
+                _, pages, zip_id = await run_background(
+                    pdf_service.process_pdf,
+                    contents,
+                    filename,
+                    on_start=lambda p=progress, n=filename: jobs.set_stage(
+                        job_id, f"convirtiendo {n}", p
+                    ),
                 )
                 results.append(
                     FileResult(
@@ -158,8 +164,11 @@ async def _execute(job_id: str, operation: str, payload) -> None:
             return
 
         if operation == "merge":
-            jobs.set_stage(job_id, "uniendo archivos", 60)
-            file_id, pages = await run_heavy(pdf_service.merge_files, payload)
+            file_id, pages = await run_background(
+                pdf_service.merge_files,
+                payload,
+                on_start=lambda: jobs.set_stage(job_id, "uniendo archivos", 50),
+            )
             jobs.finish(
                 job_id,
                 {
@@ -175,9 +184,14 @@ async def _execute(job_id: str, operation: str, payload) -> None:
 
         if operation == "split":
             contents, filename, mode, every_n, ranges = payload
-            jobs.set_stage(job_id, "dividiendo el PDF", 60)
-            _, pages, zip_id = await run_heavy(
-                pdf_service.split_pdf, contents, filename, mode, every_n, ranges
+            _, pages, zip_id = await run_background(
+                pdf_service.split_pdf,
+                contents,
+                filename,
+                mode,
+                every_n,
+                ranges,
+                on_start=lambda: jobs.set_stage(job_id, "dividiendo el PDF", 50),
             )
             jobs.finish(
                 job_id,
@@ -194,9 +208,13 @@ async def _execute(job_id: str, operation: str, payload) -> None:
 
         if operation == "compress":
             contents, filename, quality, reduce_dpi = payload
-            jobs.set_stage(job_id, "comprimiendo el PDF", 60)
-            _, pages, file_id = await run_heavy(
-                pdf_service.compress_pdf, contents, filename, quality, reduce_dpi
+            _, pages, file_id = await run_background(
+                pdf_service.compress_pdf,
+                contents,
+                filename,
+                quality,
+                reduce_dpi,
+                on_start=lambda: jobs.set_stage(job_id, "comprimiendo el PDF", 50),
             )
             jobs.finish(
                 job_id,
@@ -212,10 +230,23 @@ async def _execute(job_id: str, operation: str, payload) -> None:
             return
 
         raise ValueError(f"Operación no soportada: {operation}")
+    except asyncio.CancelledError:
+        jobs.fail(job_id, "El trabajo se interrumpió (el servicio se reinició).")
+        raise
     except HTTPException as exc:
         jobs.fail(job_id, str(exc.detail))
     except Exception as exc:
-        jobs.fail(job_id, error_message(exc, job_id))
+        capture_exception(exc, job_id)
+        jobs.fail(job_id, error_message(exc, label))
+
+
+async def shutdown_jobs() -> None:
+    """Cancel in-flight jobs so a redeploy does not leave half-written files."""
+    tasks = list(_tasks)
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @router.post("/jobs", response_model=JobCreated, status_code=202)
@@ -236,7 +267,11 @@ async def create_job(
         operation, files, file, mode, every_n, ranges, quality, reduce_dpi
     )
 
-    job = jobs.create(operation)
+    try:
+        job = jobs.create(operation)
+    except JobCapacityError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
     task = asyncio.create_task(_execute(job.id, operation, payload))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)

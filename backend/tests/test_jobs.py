@@ -7,13 +7,22 @@ from pathlib import Path
 import pytest
 from httpx import AsyncClient
 
-from app.services.jobs import JobStore, jobs
+from app.config import UPLOAD_DIR
+from app.services.jobs import JobCapacityError, JobStore, jobs
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample.pdf"
 
 
 def _pdf() -> bytes:
     return FIXTURE.read_bytes()
+
+
+@pytest.fixture(autouse=True)
+def _clean_uploads():
+    before = set(UPLOAD_DIR.iterdir())
+    yield
+    for path in set(UPLOAD_DIR.iterdir()) - before:
+        path.unlink(missing_ok=True)
 
 
 @pytest.fixture(autouse=True)
@@ -134,7 +143,38 @@ async def test_job_rejects_unknown_operation_and_bad_id(client: AsyncClient):
     ).status_code == 404
 
 
-def test_job_store_transitions_and_limits():
+@pytest.mark.asyncio
+async def test_background_and_sync_semaphores_are_independent():
+    from app.routers import common
+
+    await common.background_semaphore.acquire()
+    try:
+        # A saturated job queue must never 503 the synchronous endpoints.
+        assert await common.run_heavy(lambda: "ok") == "ok"
+    finally:
+        common.background_semaphore.release()
+
+
+def test_job_store_never_evicts_active_jobs():
+    now = [1000.0]
+    store = JobStore(ttl_seconds=10, max_jobs=1, clock=lambda: now[0])
+
+    running = store.create("convert")
+    store.set_stage(running.id, "procesando", 10)
+
+    # The registry is full, but the only entry is active: reject instead of
+    # silently dropping a job whose client is polling.
+    with pytest.raises(JobCapacityError):
+        store.create("merge")
+
+    # TTL must not remove a running job either.
+    now[0] += 100
+    assert store.get_snapshot(running.id) is not None
+
+    store.finish(running.id, {})
+    now[0] += 100
+    assert store.get_snapshot(running.id) is None
+
     now = [1000.0]
     store = JobStore(ttl_seconds=10, max_jobs=2, clock=lambda: now[0])
 

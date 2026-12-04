@@ -73,6 +73,7 @@ export default function CompressSection() {
       <Dropzone
         onFiles={(files) => {
           reset();
+          setResult(null);
           handleFiles(files);
         }}
         accept=".pdf"

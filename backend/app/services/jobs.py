@@ -5,8 +5,14 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
 
-JOB_TTL_SECONDS = 1800
-MAX_JOBS = 1000
+from app.config import JOB_TTL_SECONDS, MAX_JOBS
+
+TERMINAL_STATUSES = {"done", "error"}
+ACTIVE_STATUSES = {"queued", "running"}
+
+
+class JobCapacityError(RuntimeError):
+    """Raised when every tracked job is still active."""
 
 
 @dataclass
@@ -18,22 +24,23 @@ class Job:
     progress: int = 0
     result: dict[str, Any] | None = None
     error: str | None = None
-    created_at: float = field(default_factory=time.time)
-    updated_at: float = field(default_factory=time.time)
+    created_at: float = field(default_factory=time.monotonic)
+    updated_at: float = field(default_factory=time.monotonic)
 
 
 class JobStore:
     """In-process job registry (single uvicorn worker).
 
-    Expired jobs are swept opportunistically and the registry is capped, so a
-    client cannot grow memory by creating jobs.
+    Expired and excess jobs are evicted opportunistically, but only terminal
+    jobs are evicted or swept: a running job must never disappear while its
+    client is polling for the result.
     """
 
     def __init__(
         self,
         ttl_seconds: int = JOB_TTL_SECONDS,
         max_jobs: int = MAX_JOBS,
-        clock=time.time,
+        clock=time.monotonic,
     ):
         self.ttl_seconds = ttl_seconds
         self.max_jobs = max_jobs
@@ -45,8 +52,8 @@ class JobStore:
         now = self._clock()
         with self._lock:
             self._sweep_locked(now)
-            while len(self._jobs) >= self.max_jobs:
-                self._jobs.popitem(last=False)
+            if len(self._jobs) >= self.max_jobs:
+                self._evict_locked()
             job = Job(id=uuid.uuid4().hex, kind=kind, created_at=now, updated_at=now)
             self._jobs[job.id] = job
             return job
@@ -54,7 +61,7 @@ class JobStore:
     def set_stage(self, job_id: str, stage: str, progress: int) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
-            if job is None or job.status in {"done", "error"}:
+            if job is None or job.status in TERMINAL_STATUSES:
                 return
             job.status = "running"
             job.stage = stage
@@ -75,7 +82,7 @@ class JobStore:
     def fail(self, job_id: str, error: str) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
-            if job is None or job.status in {"done", "error"}:
+            if job is None or job.status in TERMINAL_STATUSES:
                 return
             job.status = "error"
             job.stage = "error"
@@ -103,10 +110,25 @@ class JobStore:
 
     def _sweep_locked(self, now: float) -> int:
         cutoff = now - self.ttl_seconds
-        stale = [job_id for job_id, job in self._jobs.items() if job.updated_at < cutoff]
+        stale = [
+            job_id
+            for job_id, job in self._jobs.items()
+            if job.status not in ACTIVE_STATUSES and job.updated_at < cutoff
+        ]
         for job_id in stale:
             self._jobs.pop(job_id, None)
         return len(stale)
+
+    def _evict_locked(self) -> None:
+        for job_id, job in self._jobs.items():
+            if job.status in TERMINAL_STATUSES:
+                self._jobs.pop(job_id, None)
+                return
+        for job_id, job in self._jobs.items():
+            if job.status == "queued":
+                self._jobs.pop(job_id, None)
+                return
+        raise JobCapacityError("No hay capacidad para más trabajos en curso.")
 
     def reset(self) -> None:
         with self._lock:

@@ -75,6 +75,7 @@ export default function SplitSection() {
       <Dropzone
         onFiles={(files) => {
           reset();
+          setResult(null);
           handleFiles(files);
         }}
         accept=".pdf"

@@ -77,6 +77,9 @@ All limits are environment variables with sensible defaults; the server rejects 
 | `SPLIT_MAX_PAGES` | `200` | Max pages for split, extract, protect and unlock |
 | `ORGANIZE_MAX_PAGES` | `200` | Max pages for the page organizer |
 | `MAX_JOB_CONCURRENCY` | `2` | Concurrent heavy jobs before answering `503` |
+| `MAX_BACKGROUND_CONCURRENCY` | `1` | Concurrent background jobs (they wait instead of 503) |
+| `JOB_TTL_SECONDS` | `1800` | How long finished/failed jobs are kept |
+| `MAX_JOBS` | `1000` | Maximum tracked jobs (terminal ones are evicted first) |
 | `MAX_IMAGE_PIXELS` | `25000000` | Max pixels for images merged into a PDF |
 | `UPLOAD_TTL_SECONDS` | `3600` | Generated ZIP/PDF files are deleted after this age |
 | `CLEANUP_INTERVAL_SECONDS` | `600` | How often the cleanup sweep runs |

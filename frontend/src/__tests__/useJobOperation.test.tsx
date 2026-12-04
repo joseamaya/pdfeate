@@ -1,7 +1,7 @@
 import { renderHook, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-import { createJob, getJob } from "../api/client";
+import { createJob, getJob, ApiError } from "../api/client";
 import { useJobOperation } from "../hooks/useJobOperation";
 
 vi.mock("../api/client", async (importOriginal) => {
@@ -111,6 +111,52 @@ describe("useJobOperation", () => {
     });
 
     expect(result.current.loading).toBe(false);
-    expect(fetched.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(fetched.mock.calls.length).toBe(1);
+  });
+
+  it("retries transient poll failures and then succeeds", async () => {
+    created.mockResolvedValue("job-4");
+    fetched
+      .mockRejectedValueOnce(new ApiError("ocupado", 429, 1))
+      .mockResolvedValueOnce({
+        id: "job-4",
+        status: "done",
+        stage: "completado",
+        progress: 100,
+        result: { result: upload },
+        error: null,
+      });
+
+    const onSuccess = vi.fn();
+    const { result } = renderHook(() => useJobOperation());
+
+    let pending: Promise<void>;
+    await act(async () => {
+      pending = result.current.execute(new FormData(), onSuccess, "falló");
+      await vi.advanceTimersByTimeAsync(1100);
+      await pending;
+    });
+
+    expect(onSuccess).toHaveBeenCalledWith({ result: upload });
+    expect(result.current.error).toBeNull();
+    expect(fetched).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry a job that no longer exists", async () => {
+    created.mockResolvedValue("job-5");
+    fetched.mockRejectedValue(
+      new ApiError("El trabajo ya no está disponible.", 404),
+    );
+
+    const onSuccess = vi.fn();
+    const { result } = renderHook(() => useJobOperation());
+
+    await act(async () => {
+      await result.current.execute(new FormData(), onSuccess, "falló");
+    });
+
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(result.current.error).toContain("no está disponible");
+    expect(fetched).toHaveBeenCalledTimes(1);
   });
 });

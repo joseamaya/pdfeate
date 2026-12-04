@@ -1,15 +1,38 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { createJob, getJob, type JobResultPayload } from "../api/client";
+import {
+  ApiError,
+  createJob,
+  getJob,
+  type JobResultPayload,
+  type JobSnapshot,
+} from "../api/client";
 
 const POLL_INTERVAL_MS = 1000;
-const MAX_WAIT_MS = 5 * 60 * 1000;
+const MAX_WAIT_MS = 15 * 60 * 1000;
+const MAX_POLL_FAILURES = 4;
+const MAX_RETRY_DELAY_MS = 15_000;
 
 interface JobOperationState {
   loading: boolean;
   error: string | null;
   stage: string;
   progress: number;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isAbort(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
+
+function retryDelay(err: unknown, failures: number): number {
+  if (err instanceof ApiError && err.retryAfter) {
+    return Math.min(err.retryAfter * 1000, MAX_RETRY_DELAY_MS);
+  }
+  return Math.min(1000 * 2 ** failures, MAX_RETRY_DELAY_MS);
 }
 
 export function useJobOperation() {
@@ -66,14 +89,26 @@ export function useJobOperation() {
         });
 
         const startedAt = Date.now();
+        let failures = 0;
+
         while (isCurrent()) {
-          if (Date.now() - startedAt > MAX_WAIT_MS) {
-            throw new Error(
-              "La operación tardó demasiado. Inténtalo de nuevo.",
-            );
+          let job: JobSnapshot;
+          try {
+            job = await getJob(jobId, controller.signal);
+            failures = 0;
+          } catch (err) {
+            if (!isCurrent()) return;
+
+            // A lost job can never recover; everything else (429, 5xx,
+            // network, per-request timeout) is retried with backoff.
+            if (err instanceof ApiError && err.status === 404) throw err;
+
+            failures += 1;
+            if (failures > MAX_POLL_FAILURES) throw err;
+            await sleep(isAbort(err) ? retryDelay(null, failures) : retryDelay(err, failures));
+            continue;
           }
 
-          const job = await getJob(jobId, controller.signal);
           if (!isCurrent()) return;
 
           setState({
@@ -91,14 +126,15 @@ export function useJobOperation() {
           if (job.status === "error") {
             throw new Error(job.error || errorMsg);
           }
+          if (Date.now() - startedAt > MAX_WAIT_MS) {
+            throw new Error("La operación tardó demasiado. Inténtalo de nuevo.");
+          }
 
-          await new Promise((resolve) =>
-            setTimeout(resolve, POLL_INTERVAL_MS),
-          );
+          await sleep(POLL_INTERVAL_MS);
         }
       } catch (err) {
         if (!isCurrent()) return;
-        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (isAbort(err)) return;
         setState({
           loading: false,
           error: err instanceof Error ? err.message : errorMsg,
