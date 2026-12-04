@@ -55,6 +55,13 @@ function formatDetail(detail: unknown): string {
 
 /** Turn an API response into a readable Error (never raw JSON). */
 async function apiError(res: Response, fallback: string): Promise<Error> {
+  const statusMessage = STATUS_MESSAGES[res.status];
+
+  // Never surface proxy/HTML error pages or internal 5xx text.
+  if (res.status >= 500) {
+    return new Error(statusMessage || fallback);
+  }
+
   let raw: string;
   try {
     raw = await res.text();
@@ -62,15 +69,20 @@ async function apiError(res: Response, fallback: string): Promise<Error> {
     raw = "";
   }
 
-  let detail: string;
-  try {
-    const body = JSON.parse(raw) as { detail?: unknown };
-    detail = formatDetail(body?.detail);
-  } catch {
-    detail = raw.trim();
+  let detail = "";
+  if (raw) {
+    try {
+      const body = JSON.parse(raw) as { detail?: unknown };
+      detail = formatDetail(body?.detail);
+    } catch {
+      const contentType = res.headers.get("content-type") ?? "";
+      if (contentType.startsWith("text/plain") && raw.length <= 200) {
+        detail = raw.trim();
+      }
+    }
   }
 
-  return new Error(detail || STATUS_MESSAGES[res.status] || fallback);
+  return new Error(detail || statusMessage || fallback);
 }
 
 export async function uploadPdfs(

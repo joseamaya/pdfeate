@@ -11,6 +11,7 @@ export default function ProgressBar({ progress, className = "" }: ProgressBarPro
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={clamped}
+      aria-label="Progreso de la operación"
       className={`w-full bg-border rounded-full h-2 overflow-hidden ${className}`}
     >
       <div

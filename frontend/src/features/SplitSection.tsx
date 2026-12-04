@@ -67,7 +67,10 @@ export default function SplitSection() {
       )}
 
       <Dropzone
-        onFiles={handleFiles}
+        onFiles={(files) => {
+          reset();
+          handleFiles(files);
+        }}
         accept=".pdf"
         disabled={loading}
         hint="Arrastra un PDF aquí o haz clic para seleccionarlo"
@@ -77,9 +80,9 @@ export default function SplitSection() {
         <div className="mt-4 bg-card border border-border rounded-xl p-4 animate-fade-in">
           <div className="flex justify-between items-center group">
             <span className="text-sm text-text truncate">{file.name}</span>
-            <button
+            <button aria-label="Quitar archivo"
               type="button"
-              className="text-error bg-transparent border-none cursor-pointer text-lg p-0 opacity-0 group-hover:opacity-100 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed"
+              className="text-error bg-transparent border-none cursor-pointer text-lg p-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed"
               onClick={() => removeFile(0)}
               disabled={loading}
             >

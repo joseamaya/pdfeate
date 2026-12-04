@@ -48,7 +48,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         {toasts.map((t) => (
           <div
             key={t.id}
-            role="status"
             className={`flex items-start gap-3 px-4 py-3 rounded-xl shadow-lg text-sm font-medium animate-slide-up cursor-pointer ${
               t.type === "success"
                 ? "bg-success text-white"

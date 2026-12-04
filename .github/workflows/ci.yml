@@ -5,6 +5,9 @@ on:
     branches: [master]
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -12,6 +15,7 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -34,6 +38,7 @@ jobs:
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -57,6 +62,7 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     needs: [backend, frontend]
     steps:
       - uses: actions/checkout@v4
@@ -67,7 +73,7 @@ jobs:
       - name: Smoke test container
         run: |
           docker run -d --name pdfeate-ci -e PORT=8000 -e ENV=production -p 8000:8000 pdfeate:ci
-          trap "docker rm -f pdfeate-ci" EXIT
+          trap "docker logs pdfeate-ci || true; docker rm -f pdfeate-ci" EXIT
 
           for _ in $(seq 1 30); do
             if curl -fsS http://localhost:8000/api/health >/dev/null; then
@@ -79,4 +85,3 @@ jobs:
           curl -fsS http://localhost:8000/api/health
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/)" = "200"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/docs)" = "404"
-          docker logs pdfeate-ci
