@@ -2,12 +2,18 @@ export interface Limits {
   maxFileSize: number;
   maxTotalUpload: number;
   maxFiles: number;
+  maxPages: number;
+  splitMaxPages: number;
+  organizeMaxPages: number;
 }
 
 export const DEFAULT_LIMITS: Limits = {
   maxFileSize: 50 * 1024 * 1024,
   maxTotalUpload: 100 * 1024 * 1024,
   maxFiles: 20,
+  maxPages: 100,
+  splitMaxPages: 200,
+  organizeMaxPages: 200,
 };
 
 let current: Limits = DEFAULT_LIMITS;
@@ -34,6 +40,15 @@ async function fetchLimits(): Promise<Limits | null> {
         DEFAULT_LIMITS.maxTotalUpload,
       ),
       maxFiles: positive(data.max_files, DEFAULT_LIMITS.maxFiles),
+      maxPages: positive(data.max_pages, DEFAULT_LIMITS.maxPages),
+      splitMaxPages: positive(
+        data.split_max_pages,
+        DEFAULT_LIMITS.splitMaxPages,
+      ),
+      organizeMaxPages: positive(
+        data.organize_max_pages,
+        DEFAULT_LIMITS.organizeMaxPages,
+      ),
     };
   } catch {
     return null;

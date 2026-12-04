@@ -8,10 +8,13 @@ import ProgressBar from "../components/ProgressBar";
 import EmptyState from "../components/EmptyState";
 import ErrorState from "../components/ErrorState";
 import Dropzone from "../components/Dropzone";
+import { getLimits } from "../config/limits";
+import { usePageGuard } from "../hooks/usePageGuard";
 import { useToast } from "../components/Toast";
 
 export default function SplitSection() {
   const { loading, error, progress, stage, execute, reset } = useJobOperation();
+  const { checking, run } = usePageGuard();
   const { toast } = useToast();
   const {
     selectedFiles,
@@ -34,22 +37,29 @@ export default function SplitSection() {
 
   function handleUpload() {
     if (!file) return;
-    const form = new FormData();
-    form.append("file", file);
-    form.append("operation", "split");
-    form.append("mode", mode);
-    if (mode === "every") form.append("every_n", String(everyN));
-    if (mode === "ranges") form.append("ranges", ranges);
+    return run(
+      [file],
+      getLimits().splitMaxPages,
+      (message) => toast(message, "error"),
+      async () => {
+        const form = new FormData();
+        form.append("file", file);
+        form.append("operation", "split");
+        form.append("mode", mode);
+        if (mode === "every") form.append("every_n", String(everyN));
+        if (mode === "ranges") form.append("ranges", ranges);
 
-    execute(
-      form,
-      (data) => {
-        if (data.result) {
-          setResult(data.result);
-          toast("PDF dividido correctamente", "success");
-        }
+        await execute(
+          form,
+          (data) => {
+            if (data.result) {
+              setResult(data.result);
+              toast("PDF dividido correctamente", "success");
+            }
+          },
+          "Error al dividir el PDF",
+        );
       },
-      "Error al dividir el PDF",
     );
   }
 
@@ -79,7 +89,7 @@ export default function SplitSection() {
           handleFiles(files);
         }}
         accept=".pdf"
-        disabled={loading}
+        disabled={loading || checking}
         hint="Arrastra un PDF aquí o haz clic para seleccionarlo"
       />
 
@@ -171,10 +181,10 @@ export default function SplitSection() {
               onClick={handleUpload}
               disabled={loading || !file}
             >
-              {loading ? (
+              {loading || checking ? (
                 <span className="inline-flex items-center gap-2">
                   <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  {stage || "Procesando..."}
+                  {checking ? "Comprobando páginas…" : stage || "Procesando..."}
                 </span>
               ) : (
                 "Dividir PDF"

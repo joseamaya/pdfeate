@@ -89,17 +89,20 @@ All limits are environment variables with sensible defaults; the server rejects 
 | `RATE_LIMIT_GET_REQUESTS` | `600` | Read requests (GET, downloads, thumbnails) per window and IP |
 | `RATE_LIMIT_WINDOW_SECONDS` | `60` | Sliding window length |
 | `TRUST_PROXY_HEADERS` | `false` | Use `CF-Connecting-IP`/`True-Client-IP` for the client IP (enable behind Render) |
+| `UPLOAD_MB_PER_MINUTE` | `200` | Upload bytes allowed per IP per window |
 | `LOG_LEVEL` | `INFO` | Root log level (access lines always stay on) |
 | `SENTRY_DSN` | unset | Enables Sentry error reporting when set |
 | `ENV` | unset | Set to `production` to disable `/docs`, `/redoc` and `/openapi.json` |
 
-Every response carries `X-Request-ID` (echoed when a valid one is sent), including errors and CORS preflights. Non-exempt `/api/*` responses also carry `X-RateLimit-Limit` / `X-RateLimit-Remaining`, and throttled requests return `429` with `Retry-After`. The limiter is in-process: running multiple workers or instances multiplies the effective limit.
+Every response carries `X-Request-ID` (echoed when a valid one is sent), including errors and CORS preflights. Non-exempt `/api/*` responses also carry `X-RateLimit-Limit` / `X-RateLimit-Remaining`, and throttled requests return `429` with `Retry-After`. Upload endpoints additionally enforce a per-IP byte budget (`UPLOAD_MB_PER_MINUTE`, default 200) from `Content-Length`; chunked uploads without it are rejected with `411`. The limiter is in-process: running multiple workers or instances multiplies the effective limit.
 
-`X-Forwarded-For` is **not** trusted: on Render it is client-controlled. With `TRUST_PROXY_HEADERS=true` the app reads Cloudflare's `CF-Connecting-IP` (falling back to `True-Client-IP`), which clients cannot forge.
+`X-Forwarded-For` is **not** trusted: on Render it is client-controlled. With `TRUST_PROXY_HEADERS=true` the app reads Cloudflare's `CF-Connecting-IP` (falling back to `True-Client-IP`), which clients cannot forge. If neither header is present (the service is not behind Cloudflare), the socket peer is used, so all clients share one bucket.
 
 Background jobs (`/api/jobs`) live in memory: they survive client disconnects but are lost if the container restarts, and the UI asks the user to retry in that case. The classic synchronous endpoints remain available and unchanged.
 
 Generated files are streamed page by page (peak memory stays flat regardless of page count), merges use native `pypdf` so text remains selectable, and uploaded files are removed automatically after the TTL.
+
+The main upload screens also count PDF pages in the browser (lazy-loaded `pdf-lib`) and reject oversized documents before uploading; the server remains the source of truth.
 
 ## Deploy on Render
 

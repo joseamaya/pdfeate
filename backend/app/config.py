@@ -53,6 +53,8 @@ RATE_LIMIT_ENABLED = _env_bool("RATE_LIMIT_ENABLED", True)
 RATE_LIMIT_REQUESTS = _env_int("RATE_LIMIT_REQUESTS", 120)
 RATE_LIMIT_GET_REQUESTS = _env_int("RATE_LIMIT_GET_REQUESTS", 600)
 RATE_LIMIT_WINDOW_SECONDS = _env_int("RATE_LIMIT_WINDOW_SECONDS", 60)
+UPLOAD_MB_PER_MINUTE = _env_int("UPLOAD_MB_PER_MINUTE", 200)
+UPLOAD_BYTES_PER_MINUTE = UPLOAD_MB_PER_MINUTE * 1024 * 1024
 # Render terminates on Cloudflare, which sets CF-Connecting-IP (clients cannot
 # forge it). X-Forwarded-For is client-supplied on Render, so it is not trusted.
 TRUST_PROXY_HEADERS = _env_bool(

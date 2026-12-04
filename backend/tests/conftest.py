@@ -13,16 +13,18 @@ for _name in (
 import pytest
 import pytest_asyncio
 
-from app.services.rate_limit import read_limiter, write_limiter
+from app.services.rate_limit import read_limiter, upload_limiter, write_limiter
 
 
 @pytest.fixture(autouse=True)
 def _reset_rate_limiters():
     read_limiter.reset()
     write_limiter.reset()
+    upload_limiter.reset()
     yield
     read_limiter.reset()
     write_limiter.reset()
+    upload_limiter.reset()
 
 
 @pytest_asyncio.fixture

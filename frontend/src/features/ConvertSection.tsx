@@ -8,10 +8,13 @@ import ProgressBar from "../components/ProgressBar";
 import EmptyState from "../components/EmptyState";
 import ErrorState from "../components/ErrorState";
 import Dropzone from "../components/Dropzone";
+import { getLimits } from "../config/limits";
+import { usePageGuard } from "../hooks/usePageGuard";
 import { useToast } from "../components/Toast";
 
 export default function ConvertSection() {
   const { loading, error, progress, stage, execute, reset } = useJobOperation();
+  const { checking, run } = usePageGuard();
   const { toast } = useToast();
   const {
     selectedFiles,
@@ -26,20 +29,27 @@ export default function ConvertSection() {
   const [results, setResults] = useState<UploadResult[]>([]);
 
   function handleUpload() {
-    if (selectedFiles.length === 0) return;
-    const form = new FormData();
-    selectedFiles.forEach((file) => form.append("files", file));
-    form.append("operation", "convert");
+    return run(
+      selectedFiles,
+      getLimits().maxPages,
+      (message) => toast(message, "error"),
+      async () => {
+        const form = new FormData();
+        selectedFiles.forEach((file) => form.append("files", file));
+        form.append("operation", "convert");
 
-    execute(
-      form,
-      (data) => {
-        if (data.results) {
-          setResults(data.results);
-          toast("Conversión completada", "success");
-        }
+        await execute(
+          form,
+          (data) => {
+            if (data.results) {
+              setResults(data.results);
+              toast("Conversión completada", "success");
+            }
+          },
+          "Error al subir los archivos",
+        );
       },
-      "Error al subir los archivos",
+      { perFile: true },
     );
   }
 
@@ -69,7 +79,7 @@ export default function ConvertSection() {
         }}
         accept=".pdf"
         multiple
-        disabled={loading}
+        disabled={loading || checking}
         hint="Arrastra los PDFs aquí o haz clic para seleccionarlos"
       />
 
@@ -97,10 +107,10 @@ export default function ConvertSection() {
               onClick={handleUpload}
               disabled={loading || selectedFiles.length === 0}
             >
-              {loading ? (
+              {loading || checking ? (
                 <span className="inline-flex items-center gap-2">
                   <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  {stage || "Procesando..."}
+                  {checking ? "Comprobando páginas…" : stage || "Procesando..."}
                 </span>
               ) : (
                 "Subir y convertir"

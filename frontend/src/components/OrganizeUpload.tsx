@@ -17,7 +17,8 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { organizeUpload, organizeApply, organizeCleanup, getThumbnailUrl, getPdfDownloadUrl } from "../api/client";
 import type { UploadResult, PageOp } from "../api/client";
-import { validateSelection } from "../config/limits";
+import { getLimits, validateSelection } from "../config/limits";
+import { usePageCheck } from "../hooks/usePageGuard";
 import ProgressBar from "./ProgressBar";
 import ErrorState from "./ErrorState";
 import EmptyState from "./EmptyState";
@@ -44,6 +45,7 @@ export default function OrganizeUpload() {
   const [result, setResult] = useState<UploadResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { toast } = useToast();
+  const { checking, check } = usePageCheck();
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -69,6 +71,11 @@ export default function OrganizeUpload() {
 
   async function handleUpload() {
     if (!selectedFile) return;
+
+    if (!(await check([selectedFile], getLimits().organizeMaxPages, setError))) {
+      return;
+    }
+
     setUploading(true);
     setError(null);
     setUploadProgress(0);
@@ -241,7 +248,7 @@ export default function OrganizeUpload() {
       <Dropzone
         onFiles={handleFiles}
         accept=".pdf"
-        disabled={uploading}
+        disabled={uploading || checking}
         hint="Arrastra un PDF aquí o haz clic para seleccionarlo"
       />
 
@@ -253,11 +260,11 @@ export default function OrganizeUpload() {
           </div>
 
           <div className="flex items-center gap-3 mt-4">
-            <button className="bg-primary text-white rounded-md text-sm font-medium cursor-pointer px-5 py-2 transition-all hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed" onClick={handleUpload} disabled={uploading}>
-              {uploading ? (
+            <button className="bg-primary text-white rounded-md text-sm font-medium cursor-pointer px-5 py-2 transition-all hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed" onClick={handleUpload} disabled={uploading || checking}>
+              {uploading || checking ? (
                 <span className="inline-flex items-center gap-2">
                   <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  Subiendo...
+                  {checking ? "Comprobando páginas…" : "Subiendo..."}
                 </span>
               ) : "Subir PDF"}
             </button>

@@ -14,9 +14,21 @@ from app.config import (
     RATE_LIMIT_REQUESTS,
     RATE_LIMIT_WINDOW_SECONDS,
     TRUST_PROXY_HEADERS,
+    UPLOAD_BYTES_PER_MINUTE,
 )
 
 EXEMPT_PATHS = {"/api/health"}
+UPLOAD_PATHS = (
+    "/api/upload",
+    "/api/merge",
+    "/api/compress",
+    "/api/extract",
+    "/api/watermark",
+    "/api/protect",
+    "/api/unlock",
+    "/api/organize/upload",
+    "/api/jobs",
+)
 MAX_TRACKED_CLIENTS = 10_000
 
 
@@ -78,6 +90,73 @@ read_limiter = SlidingWindowLimiter(
 )
 
 
+class ByteWindowLimiter:
+    """Per-key sliding window over uploaded bytes (single worker)."""
+
+    def __init__(
+        self,
+        limit_bytes: int,
+        window_seconds: int,
+        *,
+        max_clients: int = MAX_TRACKED_CLIENTS,
+        clock=time.monotonic,
+    ):
+        self.limit_bytes = limit_bytes
+        self.window_seconds = window_seconds
+        self.max_clients = max_clients
+        self._clock = clock
+        self._hits: OrderedDict[str, deque[tuple[float, int]]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def check(self, key: str, amount: int) -> tuple[bool, int, float]:
+        """Return (allowed, remaining_bytes, retry_after_seconds)."""
+        now = self._clock()
+        with self._lock:
+            hits = self._hits.get(key)
+            if hits is None:
+                hits = deque()
+                self._hits[key] = hits
+                while len(self._hits) > self.max_clients:
+                    self._hits.popitem(last=False)
+            else:
+                self._hits.move_to_end(key)
+
+            cutoff = now - self.window_seconds
+            while hits and hits[0][0] <= cutoff:
+                hits.popleft()
+
+            used = sum(size for _, size in hits)
+            if used + amount > self.limit_bytes:
+                # Wait until enough of the oldest bytes leave the window.
+                needed = used + amount - self.limit_bytes
+                freed = 0
+                retry_at = now + self.window_seconds
+                for timestamp, size in hits:
+                    freed += size
+                    retry_at = timestamp + self.window_seconds
+                    if freed >= needed:
+                        break
+                return (
+                    False,
+                    max(self.limit_bytes - used, 0),
+                    max(retry_at - now, 0.0),
+                )
+
+            hits.append((now, amount))
+            return True, max(self.limit_bytes - used - amount, 0), 0.0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._hits.clear()
+
+
+upload_limiter = ByteWindowLimiter(UPLOAD_BYTES_PER_MINUTE, RATE_LIMIT_WINDOW_SECONDS)
+
+
+def _is_upload_path(path: str) -> bool:
+    return any(path == prefix or path.startswith(prefix + "/") for prefix in UPLOAD_PATHS)
+
+
 def _valid_ip(value: str) -> str | None:
     try:
         return str(ipaddress.ip_address(value.strip()))
@@ -110,7 +189,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         limiter = read_limiter if request.method in {"GET", "HEAD"} else write_limiter
-        allowed, remaining, retry_after = limiter.check(client_ip_from_scope(request.scope))
+        ip = client_ip_from_scope(request.scope)
+        allowed, remaining, retry_after = limiter.check(ip)
 
         if not allowed:
             return JSONResponse(
@@ -125,7 +205,49 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 },
             )
 
+        # Byte quota for uploads: request-count limits alone do not bound CPU.
+        byte_remaining: int | None = None
+        if request.method in {"POST", "PUT", "PATCH"} and _is_upload_path(path):
+            declared = request.headers.get("content-length")
+            transfer_encoding = request.headers.get("transfer-encoding")
+
+            # A chunked upload cannot be measured up front and would bypass
+            # the quota silently.
+            if not declared and transfer_encoding:
+                return JSONResponse(
+                    status_code=411,
+                    content={
+                        "detail": "Las subidas requieren la cabecera Content-Length."
+                    },
+                )
+
+            try:
+                amount = int(declared) if declared else 0
+            except ValueError:
+                amount = 0
+
+            if amount > 0:
+                allowed_bytes, remaining_bytes, retry_bytes = upload_limiter.check(
+                    ip, amount
+                )
+                if not allowed_bytes:
+                    return JSONResponse(
+                        status_code=429,
+                        content={
+                            "detail": "Has superado la cuota de subida. Inténtalo de nuevo en unos segundos."
+                        },
+                        headers={
+                            "Retry-After": str(max(1, ceil(retry_bytes))),
+                            "X-RateLimit-Limit": str(limiter.limit),
+                            "X-RateLimit-Remaining": "0",
+                            "X-Upload-Quota-Remaining": str(remaining_bytes),
+                        },
+                    )
+                byte_remaining = remaining_bytes
+
         response = await call_next(request)
         response.headers["X-RateLimit-Limit"] = str(limiter.limit)
         response.headers["X-RateLimit-Remaining"] = str(remaining)
+        if byte_remaining is not None:
+            response.headers["X-Upload-Quota-Remaining"] = str(byte_remaining)
         return response
