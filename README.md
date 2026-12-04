@@ -77,6 +77,9 @@ All limits are environment variables with sensible defaults; the server rejects 
 | `SPLIT_MAX_PAGES` | `200` | Max pages for split, extract, protect and unlock |
 | `ORGANIZE_MAX_PAGES` | `200` | Max pages for the page organizer |
 | `MAX_JOB_CONCURRENCY` | `2` | Concurrent heavy jobs before answering `503` |
+| `MAX_BACKGROUND_CONCURRENCY` | `1` | Concurrent background jobs (they wait instead of 503) |
+| `JOB_TTL_SECONDS` | `1800` | How long finished/failed jobs are kept |
+| `MAX_JOBS` | `1000` | Maximum tracked jobs (terminal ones are evicted first) |
 | `MAX_IMAGE_PIXELS` | `25000000` | Max pixels for images merged into a PDF |
 | `UPLOAD_TTL_SECONDS` | `3600` | Generated ZIP/PDF files are deleted after this age |
 | `CLEANUP_INTERVAL_SECONDS` | `600` | How often the cleanup sweep runs |
@@ -93,6 +96,8 @@ All limits are environment variables with sensible defaults; the server rejects 
 Every response carries `X-Request-ID` (echoed when a valid one is sent), including errors and CORS preflights. Non-exempt `/api/*` responses also carry `X-RateLimit-Limit` / `X-RateLimit-Remaining`, and throttled requests return `429` with `Retry-After`. The limiter is in-process: running multiple workers or instances multiplies the effective limit.
 
 `X-Forwarded-For` is **not** trusted: on Render it is client-controlled. With `TRUST_PROXY_HEADERS=true` the app reads Cloudflare's `CF-Connecting-IP` (falling back to `True-Client-IP`), which clients cannot forge.
+
+Background jobs (`/api/jobs`) live in memory: they survive client disconnects but are lost if the container restarts, and the UI asks the user to retry in that case. The classic synchronous endpoints remain available and unchanged.
 
 Generated files are streamed page by page (peak memory stays flat regardless of page count), merges use native `pypdf` so text remains selectable, and uploaded files are removed automatically after the TTL.
 
@@ -138,6 +143,8 @@ All routes are under `/api`.
 | `DELETE` | `/api/organize/cleanup/{id}` | Clean up temporary files |
 | `GET` | `/api/download-pdf/{file_id}` | Download PDF |
 | `GET` | `/api/limits` | Current limits (used for client-side validation) |
+| `POST` | `/api/jobs` | Start a background job (`convert`, `merge`, `split`, `compress`) |
+| `GET` | `/api/jobs/{job_id}` | Job status, stage and progress |
 
 ## Project structure
 

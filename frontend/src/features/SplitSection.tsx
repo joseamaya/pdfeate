@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useFileUpload } from "../hooks/useFileUpload";
-import { usePdfOperation } from "../hooks/usePdfOperation";
-import { splitPdf, getDownloadUrl } from "../api/client";
+import { useJobOperation } from "../hooks/useJobOperation";
+import { getDownloadUrl } from "../api/client";
+import type { UploadResult } from "../api/client";
 import Skeleton from "../components/Skeleton";
 import ProgressBar from "../components/ProgressBar";
 import EmptyState from "../components/EmptyState";
@@ -10,7 +11,7 @@ import Dropzone from "../components/Dropzone";
 import { useToast } from "../components/Toast";
 
 export default function SplitSection() {
-  const { loading, error, result, progress, execute, reset, setResult, setProgress } = usePdfOperation();
+  const { loading, error, progress, stage, execute, reset } = useJobOperation();
   const { toast } = useToast();
   const {
     selectedFiles,
@@ -26,24 +27,27 @@ export default function SplitSection() {
   const [everyN, setEveryN] = useState(2);
   const [ranges, setRanges] = useState("");
   const [rangesTouched, setRangesTouched] = useState(false);
+  const [result, setResult] = useState<UploadResult | null>(null);
   const rangesInvalid = rangesTouched && mode === "ranges" && ranges.trim().length > 0 && !/^(\d+(-\d+)?)(\s*,\s*\d+(-\d+)?)*$/.test(ranges.trim());
 
   const file = selectedFiles[0] ?? null;
 
   function handleUpload() {
     if (!file) return;
+    const form = new FormData();
+    form.append("file", file);
+    form.append("operation", "split");
+    form.append("mode", mode);
+    if (mode === "every") form.append("every_n", String(everyN));
+    if (mode === "ranges") form.append("ranges", ranges);
+
     execute(
-      () =>
-        splitPdf(
-          file,
-          mode,
-          mode === "every" ? everyN : undefined,
-          mode === "ranges" ? ranges : undefined,
-          setProgress,
-        ),
+      form,
       (data) => {
-        setResult(data);
-        toast("PDF dividido correctamente", "success");
+        if (data.result) {
+          setResult(data.result);
+          toast("PDF dividido correctamente", "success");
+        }
       },
       "Error al dividir el PDF",
     );
@@ -52,6 +56,7 @@ export default function SplitSection() {
   function handleReset() {
     reset();
     clearFiles();
+    setResult(null);
     setMode("all");
     setEveryN(2);
     setRanges("");
@@ -70,6 +75,7 @@ export default function SplitSection() {
       <Dropzone
         onFiles={(files) => {
           reset();
+          setResult(null);
           handleFiles(files);
         }}
         accept=".pdf"
@@ -168,7 +174,7 @@ export default function SplitSection() {
               {loading ? (
                 <span className="inline-flex items-center gap-2">
                   <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  Dividiendo...
+                  {stage || "Procesando..."}
                 </span>
               ) : (
                 "Dividir PDF"

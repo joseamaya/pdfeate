@@ -16,6 +16,7 @@ from app.config import (
     UPLOAD_TTL_SECONDS,
 )
 from app.routers.pdf_router import router as pdf_router
+from app.routers.jobs_router import router as jobs_router, shutdown_jobs
 from app.services.cleanup import sweep_uploads
 from app.services.observability import (
     RequestContextMiddleware,
@@ -61,6 +62,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        await shutdown_jobs()
         cleanup_task.cancel()
         with suppress(asyncio.CancelledError):
             await cleanup_task
@@ -95,6 +97,7 @@ if ALLOWED_ORIGINS:
 app.add_middleware(RequestContextMiddleware)
 
 app.include_router(pdf_router)
+app.include_router(jobs_router)
 
 
 class CacheControlledStaticFiles(StaticFiles):

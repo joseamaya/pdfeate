@@ -205,7 +205,8 @@ async def test_invalid_pdf_content_is_rejected(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_total_upload_budget_is_enforced(client: AsyncClient, monkeypatch):
-    monkeypatch.setattr(pdf_router, "MAX_TOTAL_UPLOAD", 100)
+    from app.routers import common
+    monkeypatch.setattr(common, "MAX_TOTAL_UPLOAD", 100)
     response = await client.post(
         "/api/merge",
         files=[
@@ -218,7 +219,8 @@ async def test_total_upload_budget_is_enforced(client: AsyncClient, monkeypatch)
 
 @pytest.mark.asyncio
 async def test_oversized_file_is_rejected_before_read(client: AsyncClient, monkeypatch):
-    monkeypatch.setattr(pdf_router, "MAX_FILE_SIZE", 10)
+    from app.routers import common
+    monkeypatch.setattr(common, "MAX_FILE_SIZE", 10)
     response = await client.post(
         "/api/upload", files=[("files", ("big.pdf", _pdf(), "application/pdf"))]
     )
@@ -328,14 +330,16 @@ async def test_concurrent_thumbnail_requests_return_complete_jpegs(client: Async
 
 @pytest.mark.asyncio
 async def test_run_heavy_releases_permit_on_error():
-    before = pdf_router._job_semaphore._value
+    from app.routers import common
+
+    before = common.job_semaphore._value
 
     def boom():
         raise RuntimeError("boom")
 
     with pytest.raises(RuntimeError):
-        await pdf_router._run_heavy(boom)
+        await common.run_heavy(boom)
 
-    assert pdf_router._job_semaphore._value == before
-    assert await pdf_router._run_heavy(lambda: 42) == 42
+    assert common.job_semaphore._value == before
+    assert await common.run_heavy(lambda: 42) == 42
 

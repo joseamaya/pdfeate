@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useFileUpload } from "../hooks/useFileUpload";
-import { usePdfOperation } from "../hooks/usePdfOperation";
-import { uploadPdfs, getDownloadUrl } from "../api/client";
+import { useJobOperation } from "../hooks/useJobOperation";
+import { getDownloadUrl } from "../api/client";
 import type { UploadResult } from "../api/client";
 import Skeleton from "../components/Skeleton";
 import ProgressBar from "../components/ProgressBar";
@@ -11,7 +11,7 @@ import Dropzone from "../components/Dropzone";
 import { useToast } from "../components/Toast";
 
 export default function ConvertSection() {
-  const { loading, error, progress, execute, reset, setProgress } = usePdfOperation();
+  const { loading, error, progress, stage, execute, reset } = useJobOperation();
   const { toast } = useToast();
   const {
     selectedFiles,
@@ -27,11 +27,17 @@ export default function ConvertSection() {
 
   function handleUpload() {
     if (selectedFiles.length === 0) return;
+    const form = new FormData();
+    selectedFiles.forEach((file) => form.append("files", file));
+    form.append("operation", "convert");
+
     execute(
-      () => uploadPdfs(selectedFiles, setProgress),
+      form,
       (data) => {
-        setResults(data);
-        toast("Conversión completada", "success");
+        if (data.results) {
+          setResults(data.results);
+          toast("Conversión completada", "success");
+        }
       },
       "Error al subir los archivos",
     );
@@ -94,7 +100,7 @@ export default function ConvertSection() {
               {loading ? (
                 <span className="inline-flex items-center gap-2">
                   <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  Subiendo...
+                  {stage || "Procesando..."}
                 </span>
               ) : (
                 "Subir y convertir"

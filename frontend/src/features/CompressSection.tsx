@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useFileUpload } from "../hooks/useFileUpload";
-import { usePdfOperation } from "../hooks/usePdfOperation";
-import { compressPdf, getPdfDownloadUrl } from "../api/client";
+import { useJobOperation } from "../hooks/useJobOperation";
+import { getPdfDownloadUrl } from "../api/client";
+import type { UploadResult } from "../api/client";
 import Skeleton from "../components/Skeleton";
 import ProgressBar from "../components/ProgressBar";
 import EmptyState from "../components/EmptyState";
@@ -10,7 +11,7 @@ import Dropzone from "../components/Dropzone";
 import { useToast } from "../components/Toast";
 
 export default function CompressSection() {
-  const { loading, error, result, progress, execute, reset, setResult, setProgress } = usePdfOperation();
+  const { loading, error, progress, stage, execute, reset } = useJobOperation();
   const { toast } = useToast();
   const {
     selectedFiles,
@@ -24,16 +25,25 @@ export default function CompressSection() {
   });
   const [quality, setQuality] = useState(60);
   const [reduceDpi, setReduceDpi] = useState(true);
+  const [result, setResult] = useState<UploadResult | null>(null);
 
   const file = selectedFiles[0] ?? null;
 
   function handleUpload() {
     if (!file) return;
+    const form = new FormData();
+    form.append("file", file);
+    form.append("operation", "compress");
+    form.append("quality", String(quality));
+    form.append("reduce_dpi", String(reduceDpi));
+
     execute(
-      () => compressPdf(file, quality, reduceDpi, setProgress),
+      form,
       (data) => {
-        setResult(data);
-        toast("PDF comprimido correctamente", "success");
+        if (data.result) {
+          setResult(data.result);
+          toast("PDF comprimido correctamente", "success");
+        }
       },
       "Error al comprimir el PDF",
     );
@@ -42,6 +52,7 @@ export default function CompressSection() {
   function handleReset() {
     reset();
     clearFiles();
+    setResult(null);
     setQuality(60);
     setReduceDpi(true);
   }
@@ -62,6 +73,7 @@ export default function CompressSection() {
       <Dropzone
         onFiles={(files) => {
           reset();
+          setResult(null);
           handleFiles(files);
         }}
         accept=".pdf"
@@ -127,7 +139,7 @@ export default function CompressSection() {
               {loading ? (
                 <span className="inline-flex items-center gap-2">
                   <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  Comprimiendo...
+                  {stage || "Procesando..."}
                 </span>
               ) : (
                 "Comprimir PDF"
