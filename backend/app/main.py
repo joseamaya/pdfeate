@@ -9,9 +9,23 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.config import CLEANUP_INTERVAL_SECONDS, UPLOAD_DIR, UPLOAD_TTL_SECONDS
+from app.config import (
+    ALLOWED_ORIGINS,
+    CLEANUP_INTERVAL_SECONDS,
+    UPLOAD_DIR,
+    UPLOAD_TTL_SECONDS,
+)
 from app.routers.pdf_router import router as pdf_router
 from app.services.cleanup import sweep_uploads
+from app.services.observability import (
+    RequestContextMiddleware,
+    init_sentry,
+    setup_logging,
+)
+from app.services.rate_limit import RateLimitMiddleware
+
+setup_logging()
+init_sentry()
 
 logger = logging.getLogger("pdfeate")
 
@@ -60,13 +74,25 @@ app = FastAPI(
     openapi_url=None if IS_PRODUCTION else "/openapi.json",
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Innermost first: the last middleware added is the outermost one.
+app.add_middleware(RateLimitMiddleware)
+
+if ALLOWED_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=ALLOWED_ORIGINS,
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=[
+            "X-Request-ID",
+            "Retry-After",
+            "X-RateLimit-Limit",
+            "X-RateLimit-Remaining",
+        ],
+    )
+
+app.add_middleware(RequestContextMiddleware)
 
 app.include_router(pdf_router)
 

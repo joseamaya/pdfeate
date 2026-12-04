@@ -1,0 +1,131 @@
+import ipaddress
+import threading
+import time
+from collections import OrderedDict, deque
+from math import ceil
+
+from starlette.datastructures import Headers
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
+
+from app.config import (
+    RATE_LIMIT_ENABLED,
+    RATE_LIMIT_GET_REQUESTS,
+    RATE_LIMIT_REQUESTS,
+    RATE_LIMIT_WINDOW_SECONDS,
+    TRUST_PROXY_HEADERS,
+)
+
+EXEMPT_PATHS = {"/api/health"}
+MAX_TRACKED_CLIENTS = 10_000
+
+
+class SlidingWindowLimiter:
+    """In-process per-key rate limiter (single uvicorn worker).
+
+    Keys are hard-capped: the oldest key is evicted when max_clients is
+    reached, so a burst of distinct clients can never grow memory or make the
+    hot path O(n).
+    """
+
+    def __init__(
+        self,
+        limit: int,
+        window_seconds: int,
+        *,
+        max_clients: int = MAX_TRACKED_CLIENTS,
+        clock=time.monotonic,
+    ):
+        self.limit = limit
+        self.window_seconds = window_seconds
+        self.max_clients = max_clients
+        self._clock = clock
+        self._hits: OrderedDict[str, deque[float]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def check(self, key: str) -> tuple[bool, int, float]:
+        """Return (allowed, remaining, retry_after_seconds)."""
+        now = self._clock()
+        with self._lock:
+            hits = self._hits.get(key)
+            if hits is None:
+                hits = deque()
+                self._hits[key] = hits
+                while len(self._hits) > self.max_clients:
+                    self._hits.popitem(last=False)
+            else:
+                self._hits.move_to_end(key)
+
+            cutoff = now - self.window_seconds
+            while hits and hits[0] <= cutoff:
+                hits.popleft()
+
+            if len(hits) >= self.limit:
+                retry_after = hits[0] + self.window_seconds - now
+                return False, 0, max(retry_after, 0.0)
+
+            hits.append(now)
+            return True, self.limit - len(hits), 0.0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._hits.clear()
+
+
+write_limiter = SlidingWindowLimiter(RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW_SECONDS)
+read_limiter = SlidingWindowLimiter(
+    RATE_LIMIT_GET_REQUESTS, RATE_LIMIT_WINDOW_SECONDS
+)
+
+
+def _valid_ip(value: str) -> str | None:
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        return None
+
+
+def client_ip_from_scope(scope) -> str:
+    """Real client IP.
+
+    On Render, X-Forwarded-For is client-controlled (the edge appends to what
+    the client sent), so only Cloudflare headers are trusted. They are
+    overwritten at the edge and cannot be forged.
+    """
+    if TRUST_PROXY_HEADERS:
+        headers = Headers(scope=scope)
+        for name in ("cf-connecting-ip", "true-client-ip"):
+            ip = _valid_ip(headers.get(name, ""))
+            if ip:
+                return ip
+
+    client = scope.get("client")
+    return client[0] if client else "unknown"
+
+
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        path = request.url.path.rstrip("/") or "/"
+        if not RATE_LIMIT_ENABLED or not path.startswith("/api/") or path in EXEMPT_PATHS:
+            return await call_next(request)
+
+        limiter = read_limiter if request.method in {"GET", "HEAD"} else write_limiter
+        allowed, remaining, retry_after = limiter.check(client_ip_from_scope(request.scope))
+
+        if not allowed:
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "detail": "Demasiadas solicitudes. Inténtalo de nuevo en unos segundos."
+                },
+                headers={
+                    "Retry-After": str(max(1, ceil(retry_after))),
+                    "X-RateLimit-Limit": str(limiter.limit),
+                    "X-RateLimit-Remaining": "0",
+                },
+            )
+
+        response = await call_next(request)
+        response.headers["X-RateLimit-Limit"] = str(limiter.limit)
+        response.headers["X-RateLimit-Remaining"] = str(remaining)
+        return response

@@ -80,7 +80,19 @@ All limits are environment variables with sensible defaults; the server rejects 
 | `MAX_IMAGE_PIXELS` | `25000000` | Max pixels for images merged into a PDF |
 | `UPLOAD_TTL_SECONDS` | `3600` | Generated ZIP/PDF files are deleted after this age |
 | `CLEANUP_INTERVAL_SECONDS` | `600` | How often the cleanup sweep runs |
+| `ALLOWED_ORIGINS` | empty | Comma-separated CORS origins; empty means same-origin only |
+| `RATE_LIMIT_ENABLED` | `true` | Enable per-IP throttling on `/api/*` (health is exempt) |
+| `RATE_LIMIT_REQUESTS` | `120` | Write requests (POST/DELETE) allowed per window and IP |
+| `RATE_LIMIT_GET_REQUESTS` | `600` | Read requests (GET, downloads, thumbnails) per window and IP |
+| `RATE_LIMIT_WINDOW_SECONDS` | `60` | Sliding window length |
+| `TRUST_PROXY_HEADERS` | `false` | Use `CF-Connecting-IP`/`True-Client-IP` for the client IP (enable behind Render) |
+| `LOG_LEVEL` | `INFO` | Root log level (access lines always stay on) |
+| `SENTRY_DSN` | unset | Enables Sentry error reporting when set |
 | `ENV` | unset | Set to `production` to disable `/docs`, `/redoc` and `/openapi.json` |
+
+Every response carries `X-Request-ID` (echoed when a valid one is sent), including errors and CORS preflights. Non-exempt `/api/*` responses also carry `X-RateLimit-Limit` / `X-RateLimit-Remaining`, and throttled requests return `429` with `Retry-After`. The limiter is in-process: running multiple workers or instances multiplies the effective limit.
+
+`X-Forwarded-For` is **not** trusted: on Render it is client-controlled. With `TRUST_PROXY_HEADERS=true` the app reads Cloudflare's `CF-Connecting-IP` (falling back to `True-Client-IP`), which clients cannot forge.
 
 Generated files are streamed page by page (peak memory stays flat regardless of page count), merges use native `pypdf` so text remains selectable, and uploaded files are removed automatically after the TTL.
 

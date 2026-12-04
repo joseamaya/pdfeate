@@ -13,6 +13,25 @@ def _env_int(name: str, default: int, *, minimum: int = 1) -> int:
     return parsed if parsed >= minimum else default
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_list(name: str) -> list[str]:
+    return [item.strip() for item in os.getenv(name, "").split(",") if item.strip()]
+
+
+_LOG_LEVELS = {"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG", "NOTSET"}
+
+
+def _env_level(name: str, default: str = "INFO") -> str:
+    value = os.getenv(name, default).strip().upper()
+    return value if value in _LOG_LEVELS else default
+
+
 UPLOAD_DIR = Path(__file__).resolve().parent.parent / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
 
@@ -24,6 +43,19 @@ MAX_JOB_CONCURRENCY = _env_int("MAX_JOB_CONCURRENCY", 2)
 MAX_IMAGE_PIXELS = _env_int("MAX_IMAGE_PIXELS", 25_000_000)
 UPLOAD_TTL_SECONDS = _env_int("UPLOAD_TTL_SECONDS", 3600)
 CLEANUP_INTERVAL_SECONDS = _env_int("CLEANUP_INTERVAL_SECONDS", 600)
+
+# CORS: empty means same-origin only (the docker image serves the SPA itself).
+ALLOWED_ORIGINS = _env_list("ALLOWED_ORIGINS")
+RATE_LIMIT_ENABLED = _env_bool("RATE_LIMIT_ENABLED", True)
+RATE_LIMIT_REQUESTS = _env_int("RATE_LIMIT_REQUESTS", 120)
+RATE_LIMIT_GET_REQUESTS = _env_int("RATE_LIMIT_GET_REQUESTS", 600)
+RATE_LIMIT_WINDOW_SECONDS = _env_int("RATE_LIMIT_WINDOW_SECONDS", 60)
+# Render terminates on Cloudflare, which sets CF-Connecting-IP (clients cannot
+# forge it). X-Forwarded-For is client-supplied on Render, so it is not trusted.
+TRUST_PROXY_HEADERS = _env_bool(
+    "TRUST_PROXY_HEADERS", _env_bool("TRUST_FORWARDED_FOR", False)
+)
+LOG_LEVEL = _env_level("LOG_LEVEL", "INFO")
 
 ALLOWED_EXTENSIONS = {".pdf"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff"}
