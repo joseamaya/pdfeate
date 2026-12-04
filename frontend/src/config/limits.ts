@@ -2,14 +2,12 @@ export interface Limits {
   maxFileSize: number;
   maxTotalUpload: number;
   maxFiles: number;
-  maxPages: number;
 }
 
 export const DEFAULT_LIMITS: Limits = {
   maxFileSize: 50 * 1024 * 1024,
   maxTotalUpload: 100 * 1024 * 1024,
   maxFiles: 20,
-  maxPages: 100,
 };
 
 let current: Limits = DEFAULT_LIMITS;
@@ -24,25 +22,43 @@ export function getLimits(): Limits {
   return current;
 }
 
-/** Fetch the backend limits once; falls back to defaults on any error. */
+async function fetchLimits(): Promise<Limits | null> {
+  try {
+    const response = await fetch("/api/limits");
+    if (!response.ok) return null;
+    const data = (await response.json()) as Record<string, unknown>;
+    return {
+      maxFileSize: positive(data.max_file_size, DEFAULT_LIMITS.maxFileSize),
+      maxTotalUpload: positive(
+        data.max_total_upload,
+        DEFAULT_LIMITS.maxTotalUpload,
+      ),
+      maxFiles: positive(data.max_files, DEFAULT_LIMITS.maxFiles),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch the backend limits once. A failed attempt (cold start, 429, offline)
+ * is retried and then released, so a later navigation can try again instead of
+ * pinning the defaults for the whole session.
+ */
 export function preloadLimits(): Promise<Limits> {
   if (!pending) {
-    pending = fetch("/api/limits")
-      .then(async (response) => {
-        if (!response.ok) return current;
-        const data = (await response.json()) as Record<string, unknown>;
-        current = {
-          maxFileSize: positive(data.max_file_size, DEFAULT_LIMITS.maxFileSize),
-          maxTotalUpload: positive(
-            data.max_total_upload,
-            DEFAULT_LIMITS.maxTotalUpload,
-          ),
-          maxFiles: positive(data.max_files, DEFAULT_LIMITS.maxFiles),
-          maxPages: positive(data.max_pages, DEFAULT_LIMITS.maxPages),
-        };
-        return current;
-      })
-      .catch(() => current);
+    pending = (async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = await fetchLimits();
+        if (result) {
+          current = result;
+          return current;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      pending = null;
+      return current;
+    })();
   }
   return pending;
 }

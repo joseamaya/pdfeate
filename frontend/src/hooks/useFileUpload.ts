@@ -8,6 +8,10 @@ interface UseFileUploadOptions {
   onError?: (message: string) => void;
 }
 
+function fileKey(file: File): string {
+  return `${file.name}:${file.size}:${file.lastModified}`;
+}
+
 export function useFileUpload({
   validate,
   multiple = false,
@@ -20,20 +24,25 @@ export function useFileUpload({
       if (!files || files.length === 0) return;
 
       const typed = Array.from(files).filter((f) => !validate || validate(f));
-      if (typed.length === 0) return;
+      if (typed.length === 0) {
+        onError?.("El archivo no es válido para esta operación.");
+        return;
+      }
 
-      const problem = validateSelection(typed, multiple ? selectedFiles : []);
+      const base = multiple ? selectedFiles : [];
+      const seen = new Set(base.map(fileKey));
+      const unique = typed.filter((file) => !seen.has(fileKey(file)));
+      if (unique.length === 0) return;
+
+      // Dedupe first: re-selecting an existing file must not count against
+      // the total size or the file count.
+      const problem = validateSelection(unique, base);
       if (problem) {
         onError?.(problem);
         return;
       }
 
-      setSelectedFiles((prev) => {
-        if (!multiple) return typed.slice(0, 1);
-        const key = (f: File) => `${f.name}:${f.size}:${f.lastModified}`;
-        const seen = new Set(prev.map(key));
-        return [...prev, ...typed.filter((f) => !seen.has(key(f)))];
-      });
+      setSelectedFiles(multiple ? [...base, ...unique] : unique.slice(0, 1));
     },
     [validate, multiple, onError, selectedFiles],
   );

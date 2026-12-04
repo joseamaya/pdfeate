@@ -13,16 +13,19 @@ from app.routers import pdf_router
 
 @pytest.mark.asyncio
 async def test_limits_endpoint_exposes_backend_limits(client: AsyncClient):
+    from app import config
+
     response = await client.get("/api/limits")
 
     assert response.status_code == 200
-    data = response.json()
-    assert data["max_file_size"] > 0
-    assert data["max_total_upload"] >= data["max_file_size"]
-    assert data["max_files"] > 0
-    assert data["max_pages"] > 0
-    assert data["split_max_pages"] > 0
-    assert data["organize_max_pages"] > 0
+    assert response.json() == {
+        "max_file_size": config.MAX_FILE_SIZE,
+        "max_total_upload": config.MAX_TOTAL_UPLOAD,
+        "max_files": config.MAX_FILES_PER_REQUEST,
+        "max_pages": config.MAX_PAGES,
+        "split_max_pages": config.SPLIT_MAX_PAGES,
+        "organize_max_pages": config.ORGANIZE_MAX_PAGES,
+    }
 
 
 def test_static_assets_are_cached_immutably():

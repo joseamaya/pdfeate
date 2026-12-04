@@ -1,3 +1,4 @@
+import asyncio
 import io
 import os
 import shutil
@@ -304,6 +305,25 @@ async def test_organize_apply_rejects_path_traversal_id(client: AsyncClient):
     assert response.status_code == 200
     assert response.json()["status"] == "error"
     assert "Identificador" in response.json()["error_detail"]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_thumbnail_requests_return_complete_jpegs(client: AsyncClient):
+    uploaded = await client.post("/api/organize/upload", files=[_upload()])
+    file_id = uploaded.json()["id"]
+
+    cached = UPLOAD_DIR / f"{file_id}_thumb_1.jpg"
+    cached.unlink(missing_ok=True)
+
+    first, second = await asyncio.gather(
+        client.get(f"/api/organize/thumbnail/{file_id}/1"),
+        client.get(f"/api/organize/thumbnail/{file_id}/1"),
+    )
+
+    assert first.status_code == second.status_code == 200
+    # Both must be a complete JPEG (atomic replace, never a truncated file).
+    assert first.content.startswith(b"\xff\xd8")
+    assert second.content.startswith(b"\xff\xd8")
 
 
 @pytest.mark.asyncio
