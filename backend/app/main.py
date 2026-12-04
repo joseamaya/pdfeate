@@ -96,10 +96,31 @@ app.add_middleware(RequestContextMiddleware)
 
 app.include_router(pdf_router)
 
+
+class CacheControlledStaticFiles(StaticFiles):
+    """Static files with an explicit Cache-Control header."""
+
+    def __init__(self, *args, cache_control: str, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.cache_control = cache_control
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = self.cache_control
+        return response
+
+
 if FRONTEND_DIR.is_dir():
     assets_dir = FRONTEND_DIR / "assets"
     if assets_dir.is_dir():
-        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+        app.mount(
+            "/assets",
+            CacheControlledStaticFiles(
+                directory=assets_dir,
+                cache_control="public, max-age=31536000, immutable",
+            ),
+            name="assets",
+        )
 
     root = FRONTEND_DIR.resolve()
 
@@ -113,9 +134,12 @@ if FRONTEND_DIR.is_dir():
         }:
             raise HTTPException(status_code=404, detail="Not found")
 
+        # index.html must be revalidated so new asset hashes are picked up.
+        no_cache = {"Cache-Control": "no-cache"}
+
         if full_path:
             candidate = (root / full_path).resolve()
             if candidate.is_file() and candidate.is_relative_to(root):
-                return FileResponse(candidate)
+                return FileResponse(candidate, headers=no_cache)
 
-        return FileResponse(root / "index.html")
+        return FileResponse(root / "index.html", headers=no_cache)

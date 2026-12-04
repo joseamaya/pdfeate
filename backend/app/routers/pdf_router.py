@@ -37,6 +37,15 @@ class FileResult(BaseModel):
     error_detail: str | None = None
 
 
+class LimitsResponse(BaseModel):
+    max_file_size: int
+    max_total_upload: int
+    max_files: int
+    max_pages: int
+    split_max_pages: int
+    organize_max_pages: int
+
+
 class _UploadBudget:
     """Tracks the total size of every file in a single request."""
 
@@ -179,6 +188,19 @@ async def _read_merge_file(file: UploadFile, budget: _UploadBudget) -> tuple[byt
 @router.get("/health", include_in_schema=False)
 async def health():
     return {"status": "ok"}
+
+
+@router.get("/limits", response_model=LimitsResponse, include_in_schema=False)
+async def limits():
+    """Limits exposed so the client can validate before uploading."""
+    return LimitsResponse(
+        max_file_size=MAX_FILE_SIZE,
+        max_total_upload=MAX_TOTAL_UPLOAD,
+        max_files=MAX_FILES_PER_REQUEST,
+        max_pages=MAX_PAGES,
+        split_max_pages=SPLIT_MAX_PAGES,
+        organize_max_pages=ORGANIZE_MAX_PAGES,
+    )
 
 
 @router.post("/upload", response_model=list[FileResult])
@@ -479,7 +501,9 @@ async def organize_upload(file: UploadFile = File(...)):
 @router.get("/organize/thumbnail/{file_id}/{page}")
 async def organize_thumbnail(file_id: str, page: int):
     try:
-        thumb_path = pdf_service.get_thumbnail_path(file_id, page)
+        thumb_path = await asyncio.to_thread(
+            pdf_service.get_thumbnail_path, file_id, page
+        )
         return FileResponse(
             path=thumb_path,
             media_type="image/jpeg",

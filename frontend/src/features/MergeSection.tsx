@@ -10,6 +10,7 @@ import { useToast } from "../components/Toast";
 
 export default function MergeSection() {
   const { loading, error, result, progress, execute, reset, setResult, setProgress } = usePdfOperation();
+  const { toast } = useToast();
   const {
     selectedFiles,
     handleFiles,
@@ -21,8 +22,8 @@ export default function MergeSection() {
       f.type === "application/pdf" ||
       f.type.startsWith("image/") ||
       /\.(pdf|jpg|jpeg|png|gif|webp|bmp|tiff)$/i.test(f.name),
+    onError: (message) => toast(message, "error"),
   });
-  const { toast } = useToast();
 
   function handleUpload() {
     if (selectedFiles.length === 0) return;

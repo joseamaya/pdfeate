@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { protectPdf, getPdfDownloadUrl } from "../api/client";
 import type { UploadResult } from "../api/client";
+import { validateSelection } from "../config/limits";
 import ProgressBar from "./ProgressBar";
 import ErrorState from "./ErrorState";
 import EmptyState from "./EmptyState";
@@ -21,11 +22,20 @@ export default function ProtectUpload() {
   const { toast } = useToast();
 
   function handleFiles(files: FileList | null) {
-    if (!files) return;
+    if (!files || files.length === 0) return;
     const pdf = Array.from(files).find(
       (f) => f.type === "application/pdf" || f.name.endsWith(".pdf")
     );
-    if (pdf) setSelectedFile(pdf);
+    if (!pdf) {
+      toast("Solo se admiten archivos PDF.", "error");
+      return;
+    }
+    const problem = validateSelection([pdf]);
+    if (problem) {
+      toast(problem, "error");
+      return;
+    }
+    setSelectedFile(pdf);
   }
 
   const [touched, setTouched] = useState(false);
