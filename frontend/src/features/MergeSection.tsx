@@ -1,6 +1,8 @@
+import { useState } from "react";
 import { useFileUpload } from "../hooks/useFileUpload";
-import { usePdfOperation } from "../hooks/usePdfOperation";
-import { mergeUpload, getPdfDownloadUrl } from "../api/client";
+import { useJobOperation } from "../hooks/useJobOperation";
+import { getPdfDownloadUrl } from "../api/client";
+import type { UploadResult } from "../api/client";
 import Skeleton from "../components/Skeleton";
 import ProgressBar from "../components/ProgressBar";
 import EmptyState from "../components/EmptyState";
@@ -9,7 +11,7 @@ import Dropzone from "../components/Dropzone";
 import { useToast } from "../components/Toast";
 
 export default function MergeSection() {
-  const { loading, error, result, progress, execute, reset, setResult, setProgress } = usePdfOperation();
+  const { loading, error, progress, stage, execute, reset } = useJobOperation();
   const { toast } = useToast();
   const {
     selectedFiles,
@@ -24,14 +26,21 @@ export default function MergeSection() {
       /\.(pdf|jpg|jpeg|png|gif|webp|bmp|tiff)$/i.test(f.name),
     onError: (message) => toast(message, "error"),
   });
+  const [result, setResult] = useState<UploadResult | null>(null);
 
   function handleUpload() {
     if (selectedFiles.length === 0) return;
+    const form = new FormData();
+    selectedFiles.forEach((file) => form.append("files", file));
+    form.append("operation", "merge");
+
     execute(
-      () => mergeUpload(selectedFiles, setProgress),
+      form,
       (data) => {
-        setResult(data);
-        toast("Archivos unidos correctamente", "success");
+        if (data.result) {
+          setResult(data.result);
+          toast("Archivos unidos correctamente", "success");
+        }
       },
       "Error al unir los archivos",
     );
@@ -40,6 +49,7 @@ export default function MergeSection() {
   function handleReset() {
     reset();
     clearFiles();
+    setResult(null);
   }
 
   const hasContent = selectedFiles.length > 0 || loading || error || result;
@@ -95,7 +105,7 @@ export default function MergeSection() {
               {loading ? (
                 <span className="inline-flex items-center gap-2">
                   <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  Uniendo...
+                  {stage || "Procesando..."}
                 </span>
               ) : (
                 "Unir y descargar PDF"

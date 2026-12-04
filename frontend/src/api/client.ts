@@ -6,6 +6,20 @@ export interface UploadResult {
   error_detail: string | null;
 }
 
+export interface JobResultPayload {
+  results?: UploadResult[];
+  result?: UploadResult;
+}
+
+export interface JobSnapshot {
+  id: string;
+  status: "queued" | "running" | "done" | "error";
+  stage: string;
+  progress: number;
+  result: JobResultPayload | null;
+  error: string | null;
+}
+
 function uploadFormData(url: string, formData: FormData, onProgress?: (pct: number) => void): Promise<Response> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -278,6 +292,35 @@ export async function unlockPdf(
   }
 
   return res.json();
+}
+
+export async function createJob(
+  formData: FormData,
+  onProgress?: (pct: number) => void,
+): Promise<string> {
+  const res = await uploadFormData("/api/jobs", formData, onProgress);
+  if (!res.ok) {
+    throw await apiError(res, "No se pudo iniciar la operación.");
+  }
+  const data = (await res.json()) as { job_id?: string };
+  if (!data.job_id) {
+    throw new Error("Respuesta inválida del servidor.");
+  }
+  return data.job_id;
+}
+
+export async function getJob(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<JobSnapshot> {
+  const res = await fetch(`/api/jobs/${jobId}`, { signal });
+  if (!res.ok) {
+    if (res.status === 404) {
+      throw new Error("El trabajo ya no está disponible. Inténtalo de nuevo.");
+    }
+    throw await apiError(res, "No se pudo consultar el estado del trabajo.");
+  }
+  return (await res.json()) as JobSnapshot;
 }
 
 export function getDownloadUrl(id: string): string {

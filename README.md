@@ -94,6 +94,8 @@ Every response carries `X-Request-ID` (echoed when a valid one is sent), includi
 
 `X-Forwarded-For` is **not** trusted: on Render it is client-controlled. With `TRUST_PROXY_HEADERS=true` the app reads Cloudflare's `CF-Connecting-IP` (falling back to `True-Client-IP`), which clients cannot forge.
 
+Background jobs (`/api/jobs`) live in memory: they survive client disconnects but are lost if the container restarts, and the UI asks the user to retry in that case. The classic synchronous endpoints remain available and unchanged.
+
 Generated files are streamed page by page (peak memory stays flat regardless of page count), merges use native `pypdf` so text remains selectable, and uploaded files are removed automatically after the TTL.
 
 ## Deploy on Render
@@ -138,6 +140,8 @@ All routes are under `/api`.
 | `DELETE` | `/api/organize/cleanup/{id}` | Clean up temporary files |
 | `GET` | `/api/download-pdf/{file_id}` | Download PDF |
 | `GET` | `/api/limits` | Current limits (used for client-side validation) |
+| `POST` | `/api/jobs` | Start a background job (`convert`, `merge`, `split`, `compress`) |
+| `GET` | `/api/jobs/{job_id}` | Job status, stage and progress |
 
 ## Project structure
 
