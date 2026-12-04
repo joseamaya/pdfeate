@@ -38,6 +38,7 @@ npm run build      # tsc + vite build
 npx tsc --noEmit   # type-check only (fast)
 npm run lint       # eslint
 npx vitest run     # unit tests (vitest + testing-library)
+npm run test:e2e   # Playwright E2E against E2E_BASE_URL (default :8000)
 ```
 
 ## Backend tests

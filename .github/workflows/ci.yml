@@ -80,7 +80,6 @@ jobs:
             -e RATE_LIMIT_WINDOW_SECONDS=60 \
             -p 8000:8000 pdfeate:ci
           trap "docker logs pdfeate-ci || true; docker rm -f pdfeate-ci" EXIT
-
           for _ in $(seq 1 30); do
             if curl -fsS http://localhost:8000/api/health >/dev/null; then
               break
@@ -103,3 +102,30 @@ jobs:
           test "$code" = "429"
           grep -qi '^retry-after:' /tmp/headers
           grep -qi '^x-ratelimit-limit: 2' /tmp/headers
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install E2E dependencies
+        run: |
+          cd frontend
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: E2E tests
+        run: |
+          docker run -d --name pdfeate-e2e -e PORT=8000 -e ENV=production -p 8000:8000 pdfeate:ci
+          trap "docker logs pdfeate-e2e || true; docker rm -f pdfeate-e2e" EXIT
+
+          for _ in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/api/health >/dev/null; then
+              break
+            fi
+            sleep 2
+          done
+
+          cd frontend
+          E2E_BASE_URL=http://localhost:8000 npx playwright test

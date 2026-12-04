@@ -17,7 +17,8 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { organizeUpload, organizeApply, organizeCleanup, getThumbnailUrl, getPdfDownloadUrl } from "../api/client";
 import type { UploadResult, PageOp } from "../api/client";
-import { validateSelection } from "../config/limits";
+import { getLimits, validateSelection } from "../config/limits";
+import { pageLimitError } from "../lib/pdfPages";
 import ProgressBar from "./ProgressBar";
 import ErrorState from "./ErrorState";
 import EmptyState from "./EmptyState";
@@ -69,6 +70,16 @@ export default function OrganizeUpload() {
 
   async function handleUpload() {
     if (!selectedFile) return;
+
+    const pagesError = await pageLimitError(
+      [selectedFile],
+      getLimits().organizeMaxPages,
+    );
+    if (pagesError) {
+      setError(pagesError);
+      return;
+    }
+
     setUploading(true);
     setError(null);
     setUploadProgress(0);

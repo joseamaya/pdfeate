@@ -8,6 +8,8 @@ import ProgressBar from "../components/ProgressBar";
 import EmptyState from "../components/EmptyState";
 import ErrorState from "../components/ErrorState";
 import Dropzone from "../components/Dropzone";
+import { getLimits } from "../config/limits";
+import { pageLimitError } from "../lib/pdfPages";
 import { useToast } from "../components/Toast";
 
 export default function SplitSection() {
@@ -32,8 +34,15 @@ export default function SplitSection() {
 
   const file = selectedFiles[0] ?? null;
 
-  function handleUpload() {
+  async function handleUpload() {
     if (!file) return;
+
+    const pagesError = await pageLimitError([file], getLimits().splitMaxPages);
+    if (pagesError) {
+      toast(pagesError, "error");
+      return;
+    }
+
     const form = new FormData();
     form.append("file", file);
     form.append("operation", "split");

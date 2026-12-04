@@ -11,6 +11,9 @@ const limits = {
   maxFileSize: 10 * MB,
   maxTotalUpload: 25 * MB,
   maxFiles: 2,
+  maxPages: 100,
+  splitMaxPages: 200,
+  organizeMaxPages: 200,
 };
 
 function file(size: number, name = "doc.pdf"): File {

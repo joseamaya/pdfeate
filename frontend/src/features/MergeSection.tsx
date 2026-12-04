@@ -8,6 +8,8 @@ import ProgressBar from "../components/ProgressBar";
 import EmptyState from "../components/EmptyState";
 import ErrorState from "../components/ErrorState";
 import Dropzone from "../components/Dropzone";
+import { getLimits } from "../config/limits";
+import { pageLimitError } from "../lib/pdfPages";
 import { useToast } from "../components/Toast";
 
 export default function MergeSection() {
@@ -28,8 +30,18 @@ export default function MergeSection() {
   });
   const [result, setResult] = useState<UploadResult | null>(null);
 
-  function handleUpload() {
+  async function handleUpload() {
     if (selectedFiles.length === 0) return;
+
+    const pagesError = await pageLimitError(
+      selectedFiles,
+      getLimits().maxPages,
+    );
+    if (pagesError) {
+      toast(pagesError, "error");
+      return;
+    }
+
     const form = new FormData();
     selectedFiles.forEach((file) => form.append("files", file));
     form.append("operation", "merge");

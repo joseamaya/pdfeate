@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { addWatermark, getPdfDownloadUrl } from "../api/client";
 import type { UploadResult } from "../api/client";
-import { validateSelection } from "../config/limits";
+import { getLimits, validateSelection } from "../config/limits";
+import { pageLimitError } from "../lib/pdfPages";
 import ProgressBar from "./ProgressBar";
 import ErrorState from "./ErrorState";
 import EmptyState from "./EmptyState";
@@ -47,6 +48,13 @@ export default function WatermarkUpload() {
 
   async function handleSubmit() {
     if (!selectedFile || !text.trim()) return;
+
+    const pagesError = await pageLimitError([selectedFile], getLimits().maxPages);
+    if (pagesError) {
+      setError(pagesError);
+      return;
+    }
+
     setLoading(true);
     setError(null);
     setProgress(0);
