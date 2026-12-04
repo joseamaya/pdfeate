@@ -94,7 +94,7 @@ All limits are environment variables with sensible defaults; the server rejects 
 | `SENTRY_DSN` | unset | Enables Sentry error reporting when set |
 | `ENV` | unset | Set to `production` to disable `/docs`, `/redoc` and `/openapi.json` |
 
-Every response carries `X-Request-ID` (echoed when a valid one is sent), including errors and CORS preflights. Non-exempt `/api/*` responses also carry `X-RateLimit-Limit` / `X-RateLimit-Remaining`, and throttled requests return `429` with `Retry-After`. The limiter is in-process: running multiple workers or instances multiplies the effective limit.
+Every response carries `X-Request-ID` (echoed when a valid one is sent), including errors and CORS preflights. Non-exempt `/api/*` responses also carry `X-RateLimit-Limit` / `X-RateLimit-Remaining`, and throttled requests return `429` with `Retry-After`. Upload endpoints additionally enforce a per-IP byte budget (`UPLOAD_MB_PER_MINUTE`, default 200) from `Content-Length`; chunked uploads without it are rejected with `411`. The limiter is in-process: running multiple workers or instances multiplies the effective limit.
 
 `X-Forwarded-For` is **not** trusted: on Render it is client-controlled. With `TRUST_PROXY_HEADERS=true` the app reads Cloudflare's `CF-Connecting-IP` (falling back to `True-Client-IP`), which clients cannot forge.
 

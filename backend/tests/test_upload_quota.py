@@ -47,7 +47,7 @@ async def test_upload_quota_rejects_oversized_requests(
     assert response.status_code == 429
     assert "cuota de subida" in response.json()["detail"]
     assert "retry-after" in response.headers
-    assert response.headers["x-upload-quota-remaining"] == "0"
+    assert response.headers["x-upload-quota-remaining"] == "10"
 
 
 @pytest.mark.asyncio
@@ -59,3 +59,24 @@ async def test_non_upload_paths_ignore_the_byte_quota(
     # Downloads are GET and must not consume the upload budget.
     response = await client.get("/api/download/nonexistent")
     assert response.status_code == 404
+
+    # JSON-only endpoints are not uploads either.
+    response = await client.post(
+        "/api/organize/apply", json={"file_id": "x", "pages": []}
+    )
+    assert response.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_upload_without_content_length_is_rejected(
+    client: AsyncClient, monkeypatch
+):
+    monkeypatch.setattr(upload_limiter, "limit_bytes", 1024 * 1024)
+
+    async def body():
+        yield b"%PDF-1.4 chunked"
+
+    response = await client.post("/api/upload", content=body())
+
+    assert response.status_code == 411
+    assert "Content-Length" in response.json()["detail"]

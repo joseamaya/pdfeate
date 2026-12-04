@@ -9,11 +9,12 @@ import EmptyState from "../components/EmptyState";
 import ErrorState from "../components/ErrorState";
 import Dropzone from "../components/Dropzone";
 import { getLimits } from "../config/limits";
-import { pageLimitError } from "../lib/pdfPages";
+import { usePageGuard } from "../hooks/usePageGuard";
 import { useToast } from "../components/Toast";
 
 export default function CompressSection() {
   const { loading, error, progress, stage, execute, reset } = useJobOperation();
+  const { checking, run } = usePageGuard();
   const { toast } = useToast();
   const {
     selectedFiles,
@@ -31,30 +32,30 @@ export default function CompressSection() {
 
   const file = selectedFiles[0] ?? null;
 
-  async function handleUpload() {
+  function handleUpload() {
     if (!file) return;
+    return run(
+      [file],
+      getLimits().maxPages,
+      (message) => toast(message, "error"),
+      async () => {
+        const form = new FormData();
+        form.append("file", file);
+        form.append("operation", "compress");
+        form.append("quality", String(quality));
+        form.append("reduce_dpi", String(reduceDpi));
 
-    const pagesError = await pageLimitError([file], getLimits().maxPages);
-    if (pagesError) {
-      toast(pagesError, "error");
-      return;
-    }
-
-    const form = new FormData();
-    form.append("file", file);
-    form.append("operation", "compress");
-    form.append("quality", String(quality));
-    form.append("reduce_dpi", String(reduceDpi));
-
-    execute(
-      form,
-      (data) => {
-        if (data.result) {
-          setResult(data.result);
-          toast("PDF comprimido correctamente", "success");
-        }
+        await execute(
+          form,
+          (data) => {
+            if (data.result) {
+              setResult(data.result);
+              toast("PDF comprimido correctamente", "success");
+            }
+          },
+          "Error al comprimir el PDF",
+        );
       },
-      "Error al comprimir el PDF",
     );
   }
 
@@ -86,7 +87,7 @@ export default function CompressSection() {
           handleFiles(files);
         }}
         accept=".pdf"
-        disabled={loading}
+        disabled={loading || checking}
         hint="Arrastra un PDF aquí o haz clic para seleccionarlo"
       />
 
@@ -145,10 +146,10 @@ export default function CompressSection() {
               onClick={handleUpload}
               disabled={loading || !file}
             >
-              {loading ? (
+              {loading || checking ? (
                 <span className="inline-flex items-center gap-2">
                   <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  {stage || "Procesando..."}
+                  {checking ? "Comprobando páginas…" : stage || "Procesando..."}
                 </span>
               ) : (
                 "Comprimir PDF"

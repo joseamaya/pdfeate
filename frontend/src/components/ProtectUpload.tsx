@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { protectPdf, getPdfDownloadUrl } from "../api/client";
 import type { UploadResult } from "../api/client";
-import { validateSelection } from "../config/limits";
+import { getLimits, validateSelection } from "../config/limits";
+import { usePageCheck } from "../hooks/usePageGuard";
 import ProgressBar from "./ProgressBar";
 import ErrorState from "./ErrorState";
 import EmptyState from "./EmptyState";
@@ -20,6 +21,7 @@ export default function ProtectUpload() {
   const [progress, setProgress] = useState(0);
   const [result, setResult] = useState<UploadResult | null>(null);
   const { toast } = useToast();
+  const { checking, check } = usePageCheck();
 
   function handleFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
@@ -44,6 +46,11 @@ export default function ProtectUpload() {
 
   async function handleSubmit() {
     if (!selectedFile || !password) return;
+
+    if (!(await check([selectedFile], getLimits().splitMaxPages, setError))) {
+      return;
+    }
+
     setTouched(true);
     if (password !== confirm) {
       setError("Las contraseñas no coinciden.");
@@ -119,7 +126,7 @@ export default function ProtectUpload() {
       <Dropzone
         onFiles={handleFiles}
         accept=".pdf"
-        disabled={loading}
+        disabled={loading || checking}
         hint="Arrastra un PDF aquí o haz clic para seleccionarlo"
       />
 
@@ -166,11 +173,11 @@ export default function ProtectUpload() {
           </div>
 
           <div className="flex items-center gap-3 mt-4">
-            <button className="bg-primary text-white rounded-md text-sm font-medium cursor-pointer px-5 py-2 transition-all hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed" onClick={handleSubmit} disabled={loading || !password || !confirm}>
-              {loading ? (
+            <button className="bg-primary text-white rounded-md text-sm font-medium cursor-pointer px-5 py-2 transition-all hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed" onClick={handleSubmit} disabled={loading || checking || !password || !confirm}>
+              {loading || checking ? (
                 <span className="inline-flex items-center gap-2">
                   <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  Protegiendo...
+                  {checking ? "Comprobando páginas…" : "Protegiendo..."}
                 </span>
               ) : "Proteger PDF"}
             </button>

@@ -9,3 +9,6 @@ Makefile
 **/node_modules
 frontend/dist
 backend/uploads
+
+frontend/test-results
+frontend/playwright-report

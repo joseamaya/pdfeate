@@ -9,11 +9,12 @@ import EmptyState from "../components/EmptyState";
 import ErrorState from "../components/ErrorState";
 import Dropzone from "../components/Dropzone";
 import { getLimits } from "../config/limits";
-import { pageLimitError } from "../lib/pdfPages";
+import { usePageGuard } from "../hooks/usePageGuard";
 import { useToast } from "../components/Toast";
 
 export default function MergeSection() {
   const { loading, error, progress, stage, execute, reset } = useJobOperation();
+  const { checking, run } = usePageGuard();
   const { toast } = useToast();
   const {
     selectedFiles,
@@ -30,31 +31,27 @@ export default function MergeSection() {
   });
   const [result, setResult] = useState<UploadResult | null>(null);
 
-  async function handleUpload() {
-    if (selectedFiles.length === 0) return;
-
-    const pagesError = await pageLimitError(
+  function handleUpload() {
+    return run(
       selectedFiles,
       getLimits().maxPages,
-    );
-    if (pagesError) {
-      toast(pagesError, "error");
-      return;
-    }
+      (message) => toast(message, "error"),
+      async () => {
+        const form = new FormData();
+        selectedFiles.forEach((file) => form.append("files", file));
+        form.append("operation", "merge");
 
-    const form = new FormData();
-    selectedFiles.forEach((file) => form.append("files", file));
-    form.append("operation", "merge");
-
-    execute(
-      form,
-      (data) => {
-        if (data.result) {
-          setResult(data.result);
-          toast("Archivos unidos correctamente", "success");
-        }
+        await execute(
+          form,
+          (data) => {
+            if (data.result) {
+              setResult(data.result);
+              toast("Archivos unidos correctamente", "success");
+            }
+          },
+          "Error al unir los archivos",
+        );
       },
-      "Error al unir los archivos",
     );
   }
 
@@ -84,7 +81,7 @@ export default function MergeSection() {
         }}
         accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.bmp,.tiff"
         multiple
-        disabled={loading}
+        disabled={loading || checking}
         hint="Arrastra PDFs e imágenes aquí o haz clic para seleccionarlos"
       />
 
@@ -115,10 +112,10 @@ export default function MergeSection() {
               onClick={handleUpload}
               disabled={loading || selectedFiles.length === 0}
             >
-              {loading ? (
+              {loading || checking ? (
                 <span className="inline-flex items-center gap-2">
                   <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  {stage || "Procesando..."}
+                  {checking ? "Comprobando páginas…" : stage || "Procesando..."}
                 </span>
               ) : (
                 "Unir y descargar PDF"

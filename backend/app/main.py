@@ -91,6 +91,7 @@ if ALLOWED_ORIGINS:
             "Retry-After",
             "X-RateLimit-Limit",
             "X-RateLimit-Remaining",
+            "X-Upload-Quota-Remaining",
         ],
     )
 

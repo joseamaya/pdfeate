@@ -55,5 +55,8 @@ describe("validateSelection", () => {
     expect(DEFAULT_LIMITS.maxFiles).toBe(20);
     expect(DEFAULT_LIMITS.maxFileSize).toBe(50 * MB);
     expect(DEFAULT_LIMITS.maxTotalUpload).toBe(100 * MB);
+    expect(DEFAULT_LIMITS.maxPages).toBe(100);
+    expect(DEFAULT_LIMITS.splitMaxPages).toBe(200);
+    expect(DEFAULT_LIMITS.organizeMaxPages).toBe(200);
   });
 });

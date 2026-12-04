@@ -127,8 +127,20 @@ class ByteWindowLimiter:
 
             used = sum(size for _, size in hits)
             if used + amount > self.limit_bytes:
-                retry_after = hits[0][0] + self.window_seconds - now if hits else 0
-                return False, max(self.limit_bytes - used, 0), max(retry_after, 0.0)
+                # Wait until enough of the oldest bytes leave the window.
+                needed = used + amount - self.limit_bytes
+                freed = 0
+                retry_at = now + self.window_seconds
+                for timestamp, size in hits:
+                    freed += size
+                    retry_at = timestamp + self.window_seconds
+                    if freed >= needed:
+                        break
+                return (
+                    False,
+                    max(self.limit_bytes - used, 0),
+                    max(retry_at - now, 0.0),
+                )
 
             hits.append((now, amount))
             return True, max(self.limit_bytes - used - amount, 0), 0.0
@@ -197,6 +209,18 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         byte_remaining: int | None = None
         if request.method in {"POST", "PUT", "PATCH"} and _is_upload_path(path):
             declared = request.headers.get("content-length")
+            transfer_encoding = request.headers.get("transfer-encoding")
+
+            # A chunked upload cannot be measured up front and would bypass
+            # the quota silently.
+            if not declared and transfer_encoding:
+                return JSONResponse(
+                    status_code=411,
+                    content={
+                        "detail": "Las subidas requieren la cabecera Content-Length."
+                    },
+                )
+
             try:
                 amount = int(declared) if declared else 0
             except ValueError:
@@ -214,7 +238,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                         },
                         headers={
                             "Retry-After": str(max(1, ceil(retry_bytes))),
-                            "X-Upload-Quota-Remaining": "0",
+                            "X-RateLimit-Limit": str(limiter.limit),
+                            "X-RateLimit-Remaining": "0",
+                            "X-Upload-Quota-Remaining": str(remaining_bytes),
                         },
                     )
                 byte_remaining = remaining_bytes

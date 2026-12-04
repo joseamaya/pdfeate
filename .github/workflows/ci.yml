@@ -117,7 +117,7 @@ jobs:
 
       - name: E2E tests
         run: |
-          docker run -d --name pdfeate-e2e -e PORT=8000 -e ENV=production -p 8000:8000 pdfeate:ci
+          docker run -d --name pdfeate-e2e -e PORT=8000 -e ENV=production -e UPLOAD_MB_PER_MINUTE=1 -p 8000:8000 pdfeate:ci
           trap "docker logs pdfeate-e2e || true; docker rm -f pdfeate-e2e" EXIT
 
           for _ in $(seq 1 30); do
