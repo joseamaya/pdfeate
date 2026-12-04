@@ -24,7 +24,7 @@ make clean        # kill servers, rm uploads/ and dist/
 
 | File | Role |
 |---|---|
-| `backend/app/main.py` | FastAPI app, CORS (`*`), lifespan |
+| `backend/app/main.py` | FastAPI app, configurable CORS, middleware, lifespan |
 | `backend/app/config.py` | `UPLOAD_DIR`, `MAX_FILE_SIZE` (50MB), `JPG_QUALITY` (90) |
 | `backend/app/routers/pdf_router.py` | `POST /api/upload`, `GET /api/download/{zip_id}` |
 | `backend/app/services/pdf_service.py` | `pdf2image` → per-page JPG → ZIP |

@@ -76,7 +76,6 @@ app = FastAPI(
 
 # Innermost first: the last middleware added is the outermost one.
 app.add_middleware(RateLimitMiddleware)
-app.add_middleware(RequestContextMiddleware)
 
 if ALLOWED_ORIGINS:
     app.add_middleware(
@@ -85,7 +84,15 @@ if ALLOWED_ORIGINS:
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=[
+            "X-Request-ID",
+            "Retry-After",
+            "X-RateLimit-Limit",
+            "X-RateLimit-Remaining",
+        ],
     )
+
+app.add_middleware(RequestContextMiddleware)
 
 app.include_router(pdf_router)
 

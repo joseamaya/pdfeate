@@ -24,6 +24,14 @@ def _env_list(name: str) -> list[str]:
     return [item.strip() for item in os.getenv(name, "").split(",") if item.strip()]
 
 
+_LOG_LEVELS = {"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG", "NOTSET"}
+
+
+def _env_level(name: str, default: str = "INFO") -> str:
+    value = os.getenv(name, default).strip().upper()
+    return value if value in _LOG_LEVELS else default
+
+
 UPLOAD_DIR = Path(__file__).resolve().parent.parent / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
 
@@ -40,9 +48,14 @@ CLEANUP_INTERVAL_SECONDS = _env_int("CLEANUP_INTERVAL_SECONDS", 600)
 ALLOWED_ORIGINS = _env_list("ALLOWED_ORIGINS")
 RATE_LIMIT_ENABLED = _env_bool("RATE_LIMIT_ENABLED", True)
 RATE_LIMIT_REQUESTS = _env_int("RATE_LIMIT_REQUESTS", 120)
+RATE_LIMIT_GET_REQUESTS = _env_int("RATE_LIMIT_GET_REQUESTS", 600)
 RATE_LIMIT_WINDOW_SECONDS = _env_int("RATE_LIMIT_WINDOW_SECONDS", 60)
-TRUST_FORWARDED_FOR = _env_bool("TRUST_FORWARDED_FOR", False)
-LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+# Render terminates on Cloudflare, which sets CF-Connecting-IP (clients cannot
+# forge it). X-Forwarded-For is client-supplied on Render, so it is not trusted.
+TRUST_PROXY_HEADERS = _env_bool(
+    "TRUST_PROXY_HEADERS", _env_bool("TRUST_FORWARDED_FOR", False)
+)
+LOG_LEVEL = _env_level("LOG_LEVEL", "INFO")
 
 ALLOWED_EXTENSIONS = {".pdf"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff"}

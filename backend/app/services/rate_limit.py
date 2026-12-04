@@ -1,16 +1,19 @@
+import ipaddress
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from math import ceil
 
+from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from app.config import (
     RATE_LIMIT_ENABLED,
+    RATE_LIMIT_GET_REQUESTS,
     RATE_LIMIT_REQUESTS,
     RATE_LIMIT_WINDOW_SECONDS,
-    TRUST_FORWARDED_FOR,
+    TRUST_PROXY_HEADERS,
 )
 
 EXEMPT_PATHS = {"/api/health"}
@@ -18,20 +21,41 @@ MAX_TRACKED_CLIENTS = 10_000
 
 
 class SlidingWindowLimiter:
-    """In-process per-key rate limiter (single uvicorn worker)."""
+    """In-process per-key rate limiter (single uvicorn worker).
 
-    def __init__(self, limit: int, window_seconds: int, *, clock=time.monotonic):
+    Keys are hard-capped: the oldest key is evicted when max_clients is
+    reached, so a burst of distinct clients can never grow memory or make the
+    hot path O(n).
+    """
+
+    def __init__(
+        self,
+        limit: int,
+        window_seconds: int,
+        *,
+        max_clients: int = MAX_TRACKED_CLIENTS,
+        clock=time.monotonic,
+    ):
         self.limit = limit
         self.window_seconds = window_seconds
+        self.max_clients = max_clients
         self._clock = clock
-        self._hits: dict[str, deque[float]] = {}
+        self._hits: OrderedDict[str, deque[float]] = OrderedDict()
         self._lock = threading.Lock()
 
     def check(self, key: str) -> tuple[bool, int, float]:
         """Return (allowed, remaining, retry_after_seconds)."""
         now = self._clock()
         with self._lock:
-            hits = self._hits.setdefault(key, deque())
+            hits = self._hits.get(key)
+            if hits is None:
+                hits = deque()
+                self._hits[key] = hits
+                while len(self._hits) > self.max_clients:
+                    self._hits.popitem(last=False)
+            else:
+                self._hits.move_to_end(key)
+
             cutoff = now - self.window_seconds
             while hits and hits[0] <= cutoff:
                 hits.popleft()
@@ -41,42 +65,53 @@ class SlidingWindowLimiter:
                 return False, 0, max(retry_after, 0.0)
 
             hits.append(now)
-            if len(self._hits) > MAX_TRACKED_CLIENTS:
-                self._prune(cutoff)
             return True, self.limit - len(hits), 0.0
 
     def reset(self) -> None:
         with self._lock:
             self._hits.clear()
 
-    def _prune(self, cutoff: float) -> None:
-        stale = [key for key, hits in self._hits.items() if not hits or hits[-1] <= cutoff]
-        for key in stale:
-            self._hits.pop(key, None)
+
+write_limiter = SlidingWindowLimiter(RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW_SECONDS)
+read_limiter = SlidingWindowLimiter(
+    RATE_LIMIT_GET_REQUESTS, RATE_LIMIT_WINDOW_SECONDS
+)
 
 
-limiter = SlidingWindowLimiter(RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW_SECONDS)
+def _valid_ip(value: str) -> str | None:
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        return None
 
 
-def client_ip(request) -> str:
-    if TRUST_FORWARDED_FOR:
-        forwarded = request.headers.get("x-forwarded-for")
-        if forwarded:
-            return forwarded.split(",", 1)[0].strip()
-    return request.client.host if request.client else "unknown"
+def client_ip_from_scope(scope) -> str:
+    """Real client IP.
+
+    On Render, X-Forwarded-For is client-controlled (the edge appends to what
+    the client sent), so only Cloudflare headers are trusted. They are
+    overwritten at the edge and cannot be forged.
+    """
+    if TRUST_PROXY_HEADERS:
+        headers = Headers(scope=scope)
+        for name in ("cf-connecting-ip", "true-client-ip"):
+            ip = _valid_ip(headers.get(name, ""))
+            if ip:
+                return ip
+
+    client = scope.get("client")
+    return client[0] if client else "unknown"
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
-        path = request.url.path
-        if (
-            not RATE_LIMIT_ENABLED
-            or not path.startswith("/api/")
-            or path in EXEMPT_PATHS
-        ):
+        path = request.url.path.rstrip("/") or "/"
+        if not RATE_LIMIT_ENABLED or not path.startswith("/api/") or path in EXEMPT_PATHS:
             return await call_next(request)
 
-        allowed, remaining, retry_after = limiter.check(client_ip(request))
+        limiter = read_limiter if request.method in {"GET", "HEAD"} else write_limiter
+        allowed, remaining, retry_after = limiter.check(client_ip_from_scope(request.scope))
+
         if not allowed:
             return JSONResponse(
                 status_code=429,
