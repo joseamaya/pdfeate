@@ -140,6 +140,7 @@ export default function WatermarkUpload() {
               <input
                 id="watermark-text"
                 type="text"
+                maxLength={200}
                 className="w-full p-2 border border-border rounded-md text-sm transition-colors focus:border-primary focus:outline-none"
                 placeholder="Ej: CONFIDENCIAL, BORRADOR"
                 value={text}

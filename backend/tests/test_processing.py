@@ -8,8 +8,10 @@ from pathlib import Path
 
 import pytest
 from httpx import AsyncClient
+from pdf2image import convert_from_bytes
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import RectangleObject
 
 from app.config import UPLOAD_DIR
 from app.routers import pdf_router
@@ -129,6 +131,24 @@ async def test_watermark_keeps_page_count(client: AsyncClient):
     assert len(PdfReader(io.BytesIO(download.content)).pages) == PAGE_COUNT
 
 
+
+def _blank_pdf(*, rotation: int = 0, cropbox=None) -> bytes:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=595, height=842)
+    if cropbox is not None:
+        page.cropbox = RectangleObject(cropbox)
+    if rotation:
+        page.rotate(rotation)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def _is_dark(content: bytes) -> bool:
+    image = convert_from_bytes(content, dpi=50)[0].convert("L")
+    return image.getextrema()[0] < 200
+
+
 @pytest.mark.asyncio
 async def test_watermark_preserves_original_text(client: AsyncClient):
     response = await client.post(
@@ -146,7 +166,102 @@ async def test_watermark_preserves_original_text(client: AsyncClient):
     # A vector overlay keeps the original text selectable and stays small.
     assert "PDFeate" in text
     assert "CONFIDENCIAL" in text
-    assert len(download.content) < 50_000
+    assert len(download.content) < len(_pdf()) * 3
+    # Latin text uses base-14 Helvetica, so no font is embedded.
+    assert b"/FontFile" not in download.content
+    assert b"/ca 0.4" in download.content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+async def test_watermark_is_visible_on_rotated_pages(
+    client: AsyncClient, rotation: int
+):
+    response = await client.post(
+        "/api/watermark",
+        files=[("file", ("rot.pdf", _blank_pdf(rotation=rotation), "application/pdf"))],
+        data={"text": "WM", "opacity": "0.8", "position": "center"},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "completed"
+
+    download = await client.get(f"/api/download-pdf/{result['id']}")
+    page = PdfReader(io.BytesIO(download.content)).pages[0]
+
+    assert page.rotation == 0
+    assert _is_dark(download.content)
+
+
+@pytest.mark.asyncio
+async def test_watermark_lands_inside_the_cropbox(client: AsyncClient):
+    source = _blank_pdf(cropbox=[0, 0, 300, 400])
+    response = await client.post(
+        "/api/watermark",
+        files=[("file", ("crop.pdf", source, "application/pdf"))],
+        data={"text": "WM", "opacity": "0.8", "position": "center"},
+    )
+    assert response.status_code == 200
+    result = response.json()
+
+    download = await client.get(f"/api/download-pdf/{result['id']}")
+    image = convert_from_bytes(download.content, dpi=50, use_cropbox=True)[0]
+
+    assert image.convert("L").getextrema()[0] < 200
+
+
+@pytest.mark.asyncio
+async def test_watermark_rejects_long_or_control_text(client: AsyncClient):
+    too_long = await client.post(
+        "/api/watermark",
+        files=[_upload()],
+        data={"text": "x" * 201},
+    )
+    assert too_long.status_code == 400
+    assert "200" in too_long.json()["detail"]
+
+    control = await client.post(
+        "/api/watermark",
+        files=[_upload()],
+        data={"text": "linea1\nlinea2"},
+    )
+    assert control.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_watermark_accepts_owner_locked_pdfs(client: AsyncClient):
+    writer = PdfWriter()
+    writer.add_blank_page(width=595, height=842)
+    writer.encrypt(user_password="", owner_password="owner")
+    buffer = io.BytesIO()
+    writer.write(buffer)
+
+    response = await client.post(
+        "/api/watermark",
+        files=[("file", ("locked.pdf", buffer.getvalue(), "application/pdf"))],
+        data={"text": "WM", "opacity": "0.5"},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "completed"
+
+
+@pytest.mark.skipif(
+    not Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf").exists(),
+    reason="DejaVu font not installed",
+)
+@pytest.mark.asyncio
+async def test_watermark_supports_unicode_with_embedded_font(client: AsyncClient):
+    response = await client.post(
+        "/api/watermark",
+        files=[_upload()],
+        data={"text": "ПРИВЕТ", "opacity": "0.6"},
+    )
+    assert response.status_code == 200
+    result = response.json()
+
+    download = await client.get(f"/api/download-pdf/{result['id']}")
+    assert "ПРИВЕТ" in _text_of(download.content)
+    assert b"/FontFile" in download.content
 
 
 @pytest.mark.asyncio

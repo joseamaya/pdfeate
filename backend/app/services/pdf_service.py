@@ -1,5 +1,6 @@
 import contextlib
 import io
+import logging
 from functools import lru_cache
 import os
 import re
@@ -80,14 +81,21 @@ _WATERMARK_FONT_CANDIDATES = (
 
 @lru_cache(maxsize=1)
 def _watermark_font_name() -> str:
-    for path in _WATERMARK_FONT_CANDIDATES:
-        if Path(path).exists():
+    for font_path in _WATERMARK_FONT_CANDIDATES:
+        if Path(font_path).exists():
             try:
-                pdfmetrics.registerFont(TTFont("PdfeateBold", path))
+                pdfmetrics.registerFont(TTFont("PdfeateBold", font_path))
                 return "PdfeateBold"
             except Exception:
-                continue
-    return "Helvetica-Bold"
+                logger.warning("No se pudo registrar %s", font_path, exc_info=True)
+
+    raise ValueError(
+        "El texto contiene caracteres que necesitan una fuente Unicode "
+        "y el servidor no tiene ninguna disponible."
+    )
+
+
+logger = logging.getLogger("pdfeate.pdf")
 
 
 class PdfService:
@@ -465,8 +473,15 @@ class PdfService:
             return base_name, len(page_nums), zip_id
 
     def add_watermark(self, file_bytes: bytes, filename: str, text: str, opacity: float = 0.3, position: str = "center") -> tuple[str, int, str]:
-        if not text.strip():
+        text = text.strip()
+        if not text:
             raise ValueError("El texto de la marca de agua no puede estar vacío.")
+        if len(text) > 200:
+            raise ValueError("La marca de agua no puede superar los 200 caracteres.")
+        if any(ord(char) < 32 for char in text):
+            raise ValueError(
+                "La marca de agua no puede contener saltos de línea ni caracteres de control."
+            )
 
         base_name = safe_stem(filename)
         reader = PdfReader(io.BytesIO(file_bytes))
@@ -484,7 +499,7 @@ class PdfService:
             raise ValueError("El PDF no contiene páginas.")
 
         # Helvetica keeps the overlay tiny; embed DejaVu only for text that
-        # cannot be represented in Latin-1 (the common case stays small).
+        # cannot be represented in WinAnsi (cp1252 maps to Helvetica).
         try:
             text.encode("cp1252")
             font_name = "Helvetica-Bold"
@@ -493,42 +508,67 @@ class PdfService:
 
         alpha = max(0.0, min(1.0, float(opacity)))
         writer = PdfWriter()
-
         for page in reader.pages:
-            rotation = int(page.get("/Rotate", 0)) % 360
-            width = float(page.mediabox.width)
-            height = float(page.mediabox.height)
-            if rotation in (90, 270):
-                width, height = height, width
+            writer.add_page(page)
 
-            buffer = io.BytesIO()
-            canvas = rl_canvas.Canvas(buffer, pagesize=(width, height))
-            font_size = max(18.0, min(width, height) * 0.06)
+        for page in writer.pages:
+            # Work in unrotated page space with the visible (crop) box.
+            page.transfer_rotation_to_content()
+            box = page.cropbox
+            left = float(box.left)
+            bottom = float(box.bottom)
+            width = float(box.width)
+            height = float(box.height)
+            if width <= 0 or height <= 0:
+                raise ValueError("El PDF contiene una página con dimensiones inválidas.")
+
+            canvas = rl_canvas.Canvas(
+                buffer := io.BytesIO(),
+                pagesize=(max(float(box.right), left + width), max(float(box.top), bottom + height)),
+            )
+            font_size = max(8.0, min(width, height) * 0.06)
+            available = max(width - 60.0, 10.0)
+            while font_size > 8.0:
+                if canvas.stringWidth(text, font_name, font_size) <= available:
+                    break
+                font_size *= 0.9
+
             canvas.setFont(font_name, font_size)
             canvas.setFillColor(Color(0.5, 0.5, 0.5, alpha=alpha))
-
             text_width = canvas.stringWidth(text, font_name, font_size)
+
             if position == "top-left":
-                x, y = 30.0, height - font_size - 30.0
+                x = left + 30.0
+                y = bottom + height - font_size - 30.0
             elif position == "bottom-right":
-                x, y = width - text_width - 30.0, 30.0
+                x = left + width - text_width - 30.0
+                y = bottom + 30.0
             else:
-                x = (width - text_width) / 2
-                y = (height - font_size) / 2
+                x = left + (width - text_width) / 2
+                y = bottom + (height - font_size) / 2
 
             canvas.drawString(x, y, text)
             canvas.save()
             buffer.seek(0)
 
-            # Vector overlay: the original text stays selectable and the output
-            # is not rasterized. Attach the page to the writer before merging
-            # (required by pypdf 6+).
-            writer.add_page(page)
-            writer.pages[-1].merge_page(PdfReader(buffer).pages[0])
+            # Vector overlay: the original text stays selectable. Attach the
+            # page to the writer before merging (pypdf 6+ requirement).
+            page.merge_page(PdfReader(buffer).pages[0])
 
         file_id = uuid.uuid4().hex
         output_path = UPLOAD_DIR / f"{file_id}.pdf"
-        writer.write(output_path)
+        writer.pdf_header = b"%PDF-1.7"
+
+        fd, tmp_name = tempfile.mkstemp(dir=UPLOAD_DIR, suffix=".pdf")
+        os.close(fd)
+        try:
+            writer.write(tmp_name)
+            os.replace(tmp_name, output_path)
+        finally:
+            if os.path.exists(tmp_name):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(tmp_name)
+
         return base_name, total, file_id
 
     @staticmethod
