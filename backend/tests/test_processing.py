@@ -130,6 +130,26 @@ async def test_watermark_keeps_page_count(client: AsyncClient):
 
 
 @pytest.mark.asyncio
+async def test_watermark_preserves_original_text(client: AsyncClient):
+    response = await client.post(
+        "/api/watermark",
+        files=[_upload()],
+        data={"text": "CONFIDENCIAL", "opacity": "0.4", "position": "center"},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "completed"
+
+    download = await client.get(f"/api/download-pdf/{result['id']}")
+    text = _text_of(download.content)
+
+    # A vector overlay keeps the original text selectable and stays small.
+    assert "PDFeate" in text
+    assert "CONFIDENCIAL" in text
+    assert len(download.content) < 50_000
+
+
+@pytest.mark.asyncio
 async def test_protect_then_unlock_roundtrip(client: AsyncClient):
     protected = await client.post(
         "/api/protect", files=[_upload()], data={"password": "1234"}
