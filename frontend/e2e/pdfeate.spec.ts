@@ -52,6 +52,7 @@ test("rejects an over-limit PDF before calling the API", async ({ page }) => {
   page.on("request", (request) => {
     if (request.url().includes("/api/jobs")) jobRequests.push(request.url());
   });
+  const workerLoaded = page.waitForEvent("worker");
 
   await page.goto("/convert");
   await page.locator('input[type="file"]').setInputFiles({
@@ -61,6 +62,7 @@ test("rejects an over-limit PDF before calling the API", async ({ page }) => {
   });
   await page.getByRole("button", { name: "Subir y convertir" }).click();
 
+  await workerLoaded;
   await expect(page.getByText(/150 páginas/)).toBeVisible();
   expect(jobRequests).toHaveLength(0);
 });

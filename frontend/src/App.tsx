@@ -1,14 +1,18 @@
+import { lazy } from "react";
 import { Routes, Route } from "react-router-dom";
 import Layout, { HomeRedirect } from "./components/Layout";
-import ConvertSection from "./features/ConvertSection";
+// The landing route ("/" redirects to /merge) stays eager: suspending on the
+// first render costs ~300 ms before content appears.
 import MergeSection from "./features/MergeSection";
-import SplitSection from "./features/SplitSection";
-import CompressSection from "./features/CompressSection";
-import OrganizeUpload from "./components/OrganizeUpload";
-import ExtractUpload from "./components/ExtractUpload";
-import WatermarkUpload from "./components/WatermarkUpload";
-import ProtectUpload from "./components/ProtectUpload";
-import UnlockUpload from "./components/UnlockUpload";
+
+const ConvertSection = lazy(() => import("./features/ConvertSection"));
+const SplitSection = lazy(() => import("./features/SplitSection"));
+const CompressSection = lazy(() => import("./features/CompressSection"));
+const OrganizeUpload = lazy(() => import("./components/OrganizeUpload"));
+const ExtractUpload = lazy(() => import("./components/ExtractUpload"));
+const WatermarkUpload = lazy(() => import("./components/WatermarkUpload"));
+const ProtectUpload = lazy(() => import("./components/ProtectUpload"));
+const UnlockUpload = lazy(() => import("./components/UnlockUpload"));
 
 function SectionPage({ title, description, children }: { title: string; description: string; children: React.ReactNode }) {
   return (
