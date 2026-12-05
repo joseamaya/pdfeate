@@ -13,7 +13,7 @@ Browser-based PDF manipulation platform. Inspired by iLovePDF.
 | **Organize pages** | Reorder, rotate, and delete pages with drag & drop |
 | **Extract pages** | Extract specific pages as ZIP (individual files) or single PDF |
 | **Compress PDF** | Reduce file size (Ghostscript or Pillow fallback) |
-| **Watermark** | Overlay configurable text (opacity, position) |
+| **Watermark** | Vector text overlay (opacity, position) that keeps the original text selectable |
 | **Protect PDF** | Add password encryption |
 | **Unlock PDF** | Remove password protection |
 | **PDF → JPG** | Convert each page to JPG and download as ZIP |
@@ -24,7 +24,8 @@ Browser-based PDF manipulation platform. Inspired by iLovePDF.
 - **Frontend:** React 19, TypeScript 6, Vite 8
 - **Key libraries:**
   - `pypdf` — PDF read/write (split, extract, protect, unlock, organize)
-  - `pdf2image` + `Pillow` — PDF ↔ image conversion, watermark, compression
+  - `pdf2image` + `Pillow` — PDF ↔ image conversion and compression
+  - `reportlab` — vector watermark overlay (no rasterizing)
   - `Ghostscript` — professional PDF compression
   - `@dnd-kit` — drag & drop for page organization
 

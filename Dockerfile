@@ -20,7 +20,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # pdf2image needs poppler-utils; compress uses ghostscript when available.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends poppler-utils ghostscript \
+    && apt-get install -y --no-install-recommends poppler-utils ghostscript fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

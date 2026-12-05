@@ -219,6 +219,16 @@ async def add_watermark(
             raise HTTPException(status_code=400, detail="Posición inválida.")
         if not text.strip():
             raise HTTPException(status_code=400, detail="El texto no puede estar vacío.")
+        if len(text.strip()) > 200:
+            raise HTTPException(
+                status_code=400,
+                detail="La marca de agua no puede superar los 200 caracteres.",
+            )
+        if any(ord(char) < 32 for char in text):
+            raise HTTPException(
+                status_code=400,
+                detail="La marca de agua no puede contener saltos de línea ni caracteres de control.",
+            )
 
         _, total_pages, file_id = await _run_heavy(
             pdf_service.add_watermark, contents, filename, text, opacity, position

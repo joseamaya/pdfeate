@@ -1,5 +1,7 @@
 import contextlib
 import io
+import logging
+from functools import lru_cache
 import os
 import re
 import subprocess
@@ -9,8 +11,12 @@ import zipfile
 from pathlib import Path
 
 from pdf2image import convert_from_bytes
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 from pypdf import PdfReader, PdfWriter
+from reportlab.lib.colors import Color
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen import canvas as rl_canvas
 
 from app.config import (
     UPLOAD_DIR,
@@ -65,6 +71,31 @@ def _images_to_pdf(image_paths: list[Path], output_path: Path, quality: int) -> 
     finally:
         for image in images:
             image.close()
+
+
+_WATERMARK_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+)
+
+
+@lru_cache(maxsize=1)
+def _watermark_font_name() -> str:
+    for font_path in _WATERMARK_FONT_CANDIDATES:
+        if Path(font_path).exists():
+            try:
+                pdfmetrics.registerFont(TTFont("PdfeateBold", font_path))
+                return "PdfeateBold"
+            except Exception:
+                logger.warning("No se pudo registrar %s", font_path, exc_info=True)
+
+    raise ValueError(
+        "El texto contiene caracteres que necesitan una fuente Unicode "
+        "y el servidor no tiene ninguna disponible."
+    )
+
+
+logger = logging.getLogger("pdfeate.pdf")
 
 
 class PdfService:
@@ -442,68 +473,103 @@ class PdfService:
             return base_name, len(page_nums), zip_id
 
     def add_watermark(self, file_bytes: bytes, filename: str, text: str, opacity: float = 0.3, position: str = "center") -> tuple[str, int, str]:
+        text = text.strip()
         if not text:
             raise ValueError("El texto de la marca de agua no puede estar vacío.")
+        if len(text) > 200:
+            raise ValueError("La marca de agua no puede superar los 200 caracteres.")
+        if any(ord(char) < 32 for char in text):
+            raise ValueError(
+                "La marca de agua no puede contener saltos de línea ni caracteres de control."
+            )
+
         base_name = safe_stem(filename)
+        reader = PdfReader(io.BytesIO(file_bytes))
+        if reader.is_encrypted:
+            try:
+                if not reader.decrypt(""):
+                    raise ValueError("El PDF está protegido con contraseña.")
+            except ValueError:
+                raise
+            except Exception:
+                raise ValueError("El PDF está protegido con contraseña.")
+
+        total = len(reader.pages)
+        if total == 0:
+            raise ValueError("El PDF no contiene páginas.")
+
+        # Helvetica keeps the overlay tiny; embed DejaVu only for text that
+        # cannot be represented in WinAnsi (cp1252 maps to Helvetica).
+        try:
+            text.encode("cp1252")
+            font_name = "Helvetica-Bold"
+        except UnicodeEncodeError:
+            font_name = _watermark_font_name()
+
+        alpha = max(0.0, min(1.0, float(opacity)))
+        writer = PdfWriter()
+        for page in reader.pages:
+            writer.add_page(page)
+
+        for page in writer.pages:
+            # Work in unrotated page space with the visible (crop) box.
+            page.transfer_rotation_to_content()
+            box = page.cropbox
+            left = float(box.left)
+            bottom = float(box.bottom)
+            width = float(box.width)
+            height = float(box.height)
+            if width <= 0 or height <= 0:
+                raise ValueError("El PDF contiene una página con dimensiones inválidas.")
+
+            canvas = rl_canvas.Canvas(
+                buffer := io.BytesIO(),
+                pagesize=(max(float(box.right), left + width), max(float(box.top), bottom + height)),
+            )
+            font_size = max(8.0, min(width, height) * 0.06)
+            available = max(width - 60.0, 10.0)
+            while font_size > 8.0:
+                if canvas.stringWidth(text, font_name, font_size) <= available:
+                    break
+                font_size *= 0.9
+
+            canvas.setFont(font_name, font_size)
+            canvas.setFillColor(Color(0.5, 0.5, 0.5, alpha=alpha))
+            text_width = canvas.stringWidth(text, font_name, font_size)
+
+            if position == "top-left":
+                x = left + 30.0
+                y = bottom + height - font_size - 30.0
+            elif position == "bottom-right":
+                x = left + width - text_width - 30.0
+                y = bottom + 30.0
+            else:
+                x = left + (width - text_width) / 2
+                y = bottom + (height - font_size) / 2
+
+            canvas.drawString(x, y, text)
+            canvas.save()
+            buffer.seek(0)
+
+            # Vector overlay: the original text stays selectable. Attach the
+            # page to the writer before merging (pypdf 6+ requirement).
+            page.merge_page(PdfReader(buffer).pages[0])
+
         file_id = uuid.uuid4().hex
         output_path = UPLOAD_DIR / f"{file_id}.pdf"
+        writer.pdf_header = b"%PDF-1.7"
 
-        font = None
-        for path in [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        ]:
-            if Path(path).exists():
-                font = ImageFont.truetype(path, size=48)
-                break
+        fd, tmp_name = tempfile.mkstemp(dir=UPLOAD_DIR, suffix=".pdf")
+        os.close(fd)
+        try:
+            writer.write(tmp_name)
+            os.replace(tmp_name, output_path)
+        finally:
+            if os.path.exists(tmp_name):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(tmp_name)
 
-        alpha = int(255 * max(0.0, min(1.0, opacity)))
-
-        with tempfile.TemporaryDirectory() as tmp:
-            paths = convert_from_bytes(
-                file_bytes,
-                dpi=PDF_DPI,
-                fmt="jpeg",
-                jpegopt={"quality": JPG_QUALITY},
-                output_folder=tmp,
-                paths_only=True,
-                thread_count=1,
-            )
-            if not paths:
-                raise ValueError("El PDF no contiene páginas.")
-            paths.sort(key=_page_sort_key)
-
-            watermarked_paths: list[Path] = []
-            for i, path in enumerate(paths, start=1):
-                with Image.open(path) as img:
-                    img = img.convert("RGB")
-
-                    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
-                    draw = ImageDraw.Draw(overlay)
-                    bbox = draw.textbbox((0, 0), text, font=font)
-                    tw = bbox[2] - bbox[0]
-                    th = bbox[3] - bbox[1]
-
-                    if position == "top-left":
-                        x = y = 30
-                    elif position == "bottom-right":
-                        x = img.width - tw - 30
-                        y = img.height - th - 30
-                    else:
-                        x = (img.width - tw) // 2
-                        y = (img.height - th) // 2
-
-                    draw.text((x, y), text, fill=(128, 128, 128, alpha), font=font)
-                    watermarked = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
-
-                    out_path = Path(tmp) / f"wm_{i}.jpg"
-                    watermarked.save(out_path, "JPEG", quality=JPG_QUALITY)
-                    watermarked.close()
-                    watermarked_paths.append(out_path)
-
-            _images_to_pdf(watermarked_paths, output_path, JPG_QUALITY)
-
-        return base_name, len(watermarked_paths), file_id
+        return base_name, total, file_id
 
     @staticmethod
     def protect_pdf(file_bytes: bytes, filename: str, password: str) -> tuple[str, int, str]:
