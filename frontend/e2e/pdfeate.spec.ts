@@ -52,9 +52,7 @@ test("rejects an over-limit PDF before calling the API", async ({ page }) => {
   page.on("request", (request) => {
     if (request.url().includes("/api/jobs")) jobRequests.push(request.url());
   });
-  const workerLoaded = page.waitForRequest((request) =>
-    request.url().includes("pdfPages.worker"),
-  );
+  const workerLoaded = page.waitForEvent("worker");
 
   await page.goto("/convert");
   await page.locator('input[type="file"]').setInputFiles({

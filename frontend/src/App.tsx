@@ -1,9 +1,11 @@
 import { lazy } from "react";
 import { Routes, Route } from "react-router-dom";
 import Layout, { HomeRedirect } from "./components/Layout";
+// The landing route ("/" redirects to /merge) stays eager: suspending on the
+// first render costs ~300 ms before content appears.
+import MergeSection from "./features/MergeSection";
 
 const ConvertSection = lazy(() => import("./features/ConvertSection"));
-const MergeSection = lazy(() => import("./features/MergeSection"));
 const SplitSection = lazy(() => import("./features/SplitSection"));
 const CompressSection = lazy(() => import("./features/CompressSection"));
 const OrganizeUpload = lazy(() => import("./components/OrganizeUpload"));
